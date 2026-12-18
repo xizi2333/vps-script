@@ -111,7 +111,8 @@ class Maintenance(unittest.TestCase):
         def run(*cmd, **kwargs):
             if cmd[0] == self.base / "rollback-ssh":
                 ssh.write_text("Port 22\n")
-        with patch.multiple(host, SSH=ssh, ROOT=self.base), \
+        with patch.dict(host.os.environ, {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.10 22"}), \
+             patch("builtins.print"), patch.multiple(host, SSH=ssh, ROOT=self.base), \
              patch.object(host, "active",side_effect=lambda n: n=="ssh"), \
              patch.object(host, "out",return_value=""), patch.object(host, "call",side_effect=run) as mock, \
              patch.object(host, "confirm",side_effect=core.Back), \
