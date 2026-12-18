@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$0")/.."
+bash -n xizi.sh
+bash -n install.sh
+python3 -B tests/test.py
+bash xizi.sh help
+source ./xizi.sh
+choose multi title +a b +c <<< $'n\n2\ns' >/dev/null
+[[ ${PICKS[*]} == 1 ]]
+choose one title a b c <<< 3 >/dev/null
+[[ $RESULT == 2 ]]
+echo 'menu OK'
