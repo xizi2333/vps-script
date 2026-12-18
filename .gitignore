@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pem
+*.key
+*.env
+*.local
+*.zip
+*.tar.gz
