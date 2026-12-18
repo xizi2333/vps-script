@@ -1,60 +1,122 @@
 # xizi · VPS Manager
 
-面向个人 Debian 12/13 amd64 服务器的中文管理工具。以 root 运行，使用 systemd、Bash 与 Python 3 标准库。退出菜单后管理工具不常驻。
+为 **Debian 12 / 13 · amd64 · systemd** 编写的中文 VPS 管理脚本。输入 `xizi` 即可打开菜单，单独管理一项服务，或在新服务器上勾选需要的组件。
 
-**第一次使用请选一台空闲服务器。** 准备可用的云控制台和备用登录方式。已有其他面板、同名账户、Nginx、ACME 或 Xray 的服务器不建议直接部署。
+管理菜单使用 Bash 和 Python 3 标准库。退出后管理程序不常驻，已安装的服务由 systemd 管理。无需 Docker。
 
-## 启动
+[快速安装](#快速安装) · [第一次使用](#第一次使用) · [端口规划](#端口规划) · [网站模板](#网站模板) · [更新与卸载](#更新与卸载) · [维护手册](docs/维护.md)
 
-从本地项目目录上传打包文件后，按 [AWS 集中验收清单](docs/集中验收.md) 操作。也可在服务器上进入已审核的源码根目录运行以下命令。
+## 快速安装
 
-```bash
-sudo bash install.sh --local
-```
-
-公开托管后，先把下面的 OWNER 换成仓库所属 GitHub 用户名。下载到临时目录并检查安装脚本，确认来源后执行。使用 root shell。
+在服务器的 **root Bash** 中执行。普通用户可先运行 `sudo -i`。在线安装需要 `curl`、有效的 CA 证书，以及能访问 GitHub API 和原始文件的网络。
 
 ```bash
-repo=OWNER/vps-script
-tmp=$(mktemp -d)
-curl -fLsS "https://raw.githubusercontent.com/$repo/main/install.sh" -o "$tmp/install.sh" && cat "$tmp/install.sh"
-# 核对后执行
-bash "$tmp/install.sh" "$repo"
+bash <(curl -fsSL https://raw.githubusercontent.com/xizi2333/vps-script/main/install.sh) xizi2333/vps-script
 ```
 
-已确认信任来源时，可直接运行下列入口。此方式会执行远端代码。
+这条命令会以 root 身份执行远程脚本。请先核对仓库地址。安装完成后，日常使用只需输入：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/vps-script/main/install.sh) OWNER/vps-script
+xizi
 ```
 
-管理程序在线安装按 main 的提交下载，站点按需下载。源码安装复制五套模板，升级时重新上传完整目录并运行 --local。两种方式均需联网下载上游软件。不依赖 GitHub Actions 或本项目的发布包。
+<details>
+<summary>先检查代码再安装，或从本地源码安装</summary>
+
+使用 Git 下载完整项目，在同一目录检查入口和模块。确认代码来源及内容后再执行安装。
+
+```bash
+git clone https://github.com/xizi2333/vps-script.git
+cd vps-script
+git log -1 --oneline
+cat install.sh
+```
+
+从已审核的仓库根目录或完整源码解压目录运行：
+
+```bash
+bash install.sh --local
+```
+
+在线安装会将各模块固定到同一个 main 提交，网站模板按需下载。本地安装会复制五套网站，后续用新版源码重复执行本地安装命令。两种模式安装上游软件时都需要联网。同一台机器请保持原安装方式。
+
+</details>
+
+> **首次部署请保留备用登录方式。** 修改 SSH 或 UFW 前，先确认云控制台可用，保留原 SSH 连接和安全组规则。已有面板、同名账户或自行安装的 Nginx、acme.sh、Xray 时，先检查冲突，避免覆盖现有业务。
+
+## 第一次使用
+
+| 想做什么 | 菜单 | 操作说明 |
+|---|---|---|
+| 初始化新机器 | **13** | 用空格勾选，A 全选，N 清空，回车确认。中断后重新进入 13 继续或放弃计划 |
+| 查看配置、管理 Swap 和网络 | **1–3** | 检查已有 Swap、BBR 和 fq，按需更新 Debian 软件包 |
+| 修改 SSH 或管理防火墙 | **4–5** | 添加公钥与关闭密码登录分开操作。端口支持 `80,443,9000-9010` |
+| 部署 HTTPS 网站 | **6** | 准备一个主域名，手动添加 A 记录，选择模板并通过 HTTP-01 申请证书 |
+| 管理 Xray | **7** | 可选 VLESS + REALITY + Vision、Hysteria2 或两者。支持名称、端口、跳跃范围和 v2rayN 链接导出 |
+| 查看服务器监控 | **8** | 本机 Hub + Agent，或在另一台机器上单独安装 Agent 接入已有 Hub |
+| 检查状态、清理磁盘 | **9–10** | 查看服务、证书、定时器和日志占用，按需生成脱敏报告 |
+| 更新、回退、卸载 | **11–12** | 按组件操作，可单独移除管理工具并保留已部署的服务 |
+
+**操作键**　输入编号后按 Enter。主菜单也支持 ↑ / ↓。Backspace 只删除字符，输入 `0` 后按 Enter 返回上级，在主菜单执行同样操作会清屏退出。
+
+### 只想看监控
+
+直接进入菜单 8，无需域名或网站。Hub 默认只监听本机。使用 [Windows 启动器](windows) 或 SSH 本地转发访问。首次在浏览器创建管理员并添加本机系统，主机填写 `/run/beszel/beszel.sock`，再回到终端完成配对。[查看完整步骤](docs/监控.md)
+
+### 使用域名和证书
+
+将域名的 A 记录指向 VPS 公网 IPv4。使用 Cloudflare 时选择「仅 DNS」，核对是否存在其他 A 或 AAAA 记录。无需 Cloudflare API Token。脚本使用 Nginx 和 acme.sh，默认申请 Let's Encrypt ECC P-384 证书，由 systemd 定时检查续期。[查看服务配置](docs/服务管理.md)
+
+## 端口规划
+
+下表为默认值。请按实际选择同时检查云防火墙与系统防火墙，无需一次开放全部端口。
+
+| 用途 | 端口或路径 | 访问范围 |
+|---|---|---|
+| SSH | 当前 SSH 端口 | 保留已有管理入口，优先限制可信来源 |
+| HTTP 跳转和证书验证 | TCP 80 | 使用 HTTP-01 时保持公网可达 |
+| HTTPS / VLESS | TCP 443 | 网站独立运行时由 Nginx 监听，启用 VLESS 后由 Xray 接入 |
+| 网站回环后端 | TCP 8443 | 仅本机，无需公网放行 |
+| Hysteria2 | UDP 8443 | 按配置放行，TCP 与 UDP 可使用相同端口号 |
+| 可选端口跳跃 | UDP 20000–20099 | 仅在启用时放行选定范围，当前使用 IPv4 转发 |
+| Beszel Hub | TCP 8090 | 仅 `127.0.0.1`，通过 SSH 隧道访问 |
+| Beszel 本机 Agent | Unix Socket | 无需公网端口 |
+| Beszel 远程 Agent | TCP 45876 | 仅允许 Hub 的出口 IP |
+
+## 网站模板
+
+每套包含首页、文章、关于页和 404 页。下方为模板插图。下载源码后，在浏览器中打开相应目录的 `index.html` 可查看完整排版。
+
+| [Still Roads](websites/still-roads) | [North Frame](websites/north-frame) | [Paper Trail](websites/paper-trail) |
+|---|---|---|
+| ![旅行随笔](websites/still-roads/0.webp) | ![风景图集](websites/north-frame/0.svg) | ![阅读笔记](websites/paper-trail/0.svg) |
+
+| [Small Garden](websites/small-garden) | [Quiet Desk](websites/quiet-desk) |
+|---|---|
+| ![植物记录](websites/small-garden/0.svg) | ![技术博客](websites/quiet-desk/0.svg) |
+
+也可导入可信的 `.tar.gz` 静态站点，压缩包根目录需直接包含 `index.html`。切换前请备份自行修改的内容。
+
+## 更新与卸载
 
 | 命令 | 用途 |
 |---|---|
-| `xizi` | 编号后按回车，主菜单支持方向键，多选用空格。退格只删字，0 加回车返回，主菜单输入 0 加回车清屏退出 |
-| `xizi status` | 本机概览 |
-| `xizi check` | 输出脱敏项目检查，存在异常时退出码 1 |
-| `xizi update` | 在线安装更新管理程序，退出重进生效 |
-| `xizi uninstall` | 选择卸载范围 |
-| `xizi version`、`xizi help` | 版本和命令 |
+| `xizi status` | 查看资源、服务和证书概览 |
+| `xizi check` | 综合检查。检测到异常时返回退出码 1 |
+| `xizi update` | 更新通过 GitHub 安装的管理脚本。软件组件另从菜单 11 更新 |
+| `xizi uninstall` | 选择仅移除管理工具、卸载单个组件或移除全部托管业务 |
+| `xizi version` / `xizi help` | 查看版本或命令列表 |
 
-## 使用顺序
+管理脚本和业务服务独立运行。卸载前核对数据保留提示。证书、系统账户、系统软件和部分安全设置会保留。操作前备份存放于 `/var/backups/xizi/`，重要数据仍需自行做异机备份。
 
-1. 新机器选 13，按需勾选，N 清空、A 全选。中途退出后再次选择 13 可继续或放弃计划。单项操作直接从主菜单进入。
-2. [系统、SSH 和防火墙](docs/主机管理.md) 可独立使用。先验证登录，再考虑修改访问方式。
-3. [网站、证书与节点](docs/服务管理.md) 使用单域名。选 6 独立建站，选 7 生成协议配置或修改已有节点。
-4. [Beszel 和 Windows 启动器](docs/监控.md) 提供本机与多机监控。
-5. [更新、故障处理和卸载](docs/维护.md) 介绍文件位置和恢复顺序。交接请看 [AGENTS.md](AGENTS.md)。
+## 隐私与问题反馈
 
-## 网站预览
+提交 Issue 时请附上系统版本、菜单路径、复现步骤和脱敏后的报错。可从菜单 9 导出报告，发送前再次检查内容。
 
-| 旅行 · Still Roads | 摄影 · North Frame | 阅读 · Paper Trail |
-|---|---|---|
-| ![旅行](websites/still-roads/0.webp) | ![风景](websites/north-frame/0.svg) | ![书页](websites/paper-trail/0.svg) |
+**不要上传** `/etc/xizi/`、`/root/.acme.sh/`、服务配置、备份、SSH 私钥、完整节点链接、Agent Token 或 Windows 启动器配置。截图请遮挡公网 IP、域名、用户名及登录信息。
 
-| 植物 · Small Garden | 技术 · Quiet Desk |
-|---|---|
-| ![植物](websites/small-garden/0.svg) | ![技术](websites/quiet-desk/0.svg) |
+## 文档与许可
 
-在本地打开各模板的 index.html 可查看完整页面。North Frame 使用原创矢量风景图。代码许可见 [MIT](LICENSE)。运行时下载的第三方项目遵循各自许可。
+- [系统、SSH 与防火墙](docs/主机管理.md) · [网站、证书与节点](docs/服务管理.md) · [监控与 Windows 启动器](docs/监控.md)
+- [维护与故障排查](docs/维护.md) · [集中验收清单](docs/集中验收.md) · [开发交接](AGENTS.md) · [变更记录](CHANGELOG.md)
+- 项目代码采用 [MIT 许可证](LICENSE)。运行时下载的第三方软件遵循各自的许可条款。
