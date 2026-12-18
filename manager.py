@@ -64,6 +64,9 @@ def monitor():
     S["mode"] = mode
     save()
     key = ask("粘贴面板公钥，0 稍后配置")
+    if key == "0":
+        print("已暂停配对，稍后从菜单 8 → 1 继续")
+        return False
     require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [\w.@-]+)?", key), "需要面板 ed25519 公钥")
     call("ssh-keygen", "-lf", "-", data=key + "\n")
     token = getpass.getpass("Agent Token（隐藏）> ")
@@ -336,7 +339,10 @@ def checks(export=False):
                 f"http://127.0.0.1:{S['hub']}/api/health",
             ),
         )
-        test("本地 Socket", P("/run/beszel/beszel.sock").is_socket())
+        if "beszel-agentHash" in S:
+            test("本地 Socket", P("/run/beszel/beszel.sock").is_socket())
+        else:
+            rows.append("未完成 Agent 配对（菜单 8 → 1）")
     if S.get("nodes"):
         test("Xray 配置", ok("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", XR))
     if S.get("hook"):
@@ -445,7 +451,8 @@ def wizard(args):
         elif i == 7 and S.get("mode") and active("beszel-agent"):
             print("已运行")
         else:
-            jobs[i][1]()
+            if jobs[i][1]() is False:
+                return
         S["pending"].pop(0)
         save()
     checks(True)
