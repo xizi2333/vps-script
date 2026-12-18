@@ -1,0 +1,63 @@
+{
+  "north-frame": {
+    "0.svg": "74bc13d06377b28f7a6c621c505fe3a1853a8daf452d13a47573a7a77fbc11df",
+    "1.svg": "29256cef7d8b903716d13613bed8955b59770dafa0de18270752cfd082703339",
+    "2.svg": "d5b8adbd7f1f85856c1b44d2dbc8e11b0fddcba790ae2654c25c1f6bb30dc087",
+    "404.html": "d2f2cd624308004c3921e6fbd182d264bb6d143add7f38700af3aa41e102a246",
+    "about.html": "4ce573e45b5edc7e6797b56ebc42031477a50775b95c1898ca2fd653e35b48d8",
+    "index.html": "4e857ec30df3011a23213ff2eb359a410341e9253f2cd94ab9e44bd1af0143e0",
+    "note0.html": "6499bd4e22e6467e277d8cde0d93aa58119bd44ef9faf1defae08daa13eceecd",
+    "note1.html": "2dfa9ff6eb9006712f0bd4a6c66862f01aab80870582b8cee8d8b08434ebae60",
+    "note2.html": "b57276f5b1e043b4747ae2b41b79014849a2b8e4829499b05cafb6fcd466acf6",
+    "style.css": "e51ef0d4417fab8950f8b98fcbb320a671dfa2f479830a5410a8e7a48ee8b64b"
+  },
+  "paper-trail": {
+    "0.svg": "4ff5ae0549d7d5fbe6cdaf5f7ac18e3232f55cc527b87ea4d4712199c32abc33",
+    "1.svg": "01f364d808150b0d846f0e416dd432fa8fde46cc15a112b6302a3a79a4c120f4",
+    "2.svg": "6bef26ffdf98d342972872fea9559e9a002c545e3c8bc89b1ba24509f8cce98c",
+    "404.html": "5c526628ed43165b3947d4ec75f79b0700f9a2affa1ec0986429f86525de5955",
+    "about.html": "7c97abab7538ec3bd46193f1f7d0f3a2a34cc2b1b167c0cdf6de9bf5a3edc006",
+    "index.html": "36cbf9878d48691d02f711f129c3a6eb674fd2a645c4b6089162aee65a4ce4f3",
+    "note0.html": "29afd6ea17eb0cd093ff44f002310b0c8a84495322de5d99ad52f9b93719a982",
+    "note1.html": "499426a8c9b86a0c4244353a962601ec590fcdb128ce36efbb85b569c86d6c6d",
+    "note2.html": "044358b2b18db8c179a5eccc6df9d183c2f17fa9e96ac0436eaaeec4190aa5b3",
+    "style.css": "2b5db264f43b5fbc3bf604a11efb050086d33499187e66c63daa8207a1b4adfb"
+  },
+  "quiet-desk": {
+    "0.svg": "dab7724cb9cadaa9db72b1019caf993ff19c8f483ef47eabdfdf6c98ca67c117",
+    "1.svg": "5c4d51988de4df9c6a8ebd851ab97de6bd19baae4991b1dacd09fe0d1662d4d2",
+    "2.svg": "b3ddb3a293b637a5f75055f5bcf4632ec03360b0a8415f5203800aaaa1d91797",
+    "404.html": "7d922d950b515f91ebd03007c08ebd47da32e6d2cace7dad722a17f31e1d0f69",
+    "about.html": "6cd5b6353bb0f364eef7ff3984fb5579e4fc5fd2d767f0f2f4e2fd45a7f961ca",
+    "index.html": "30bdd1f3c5af3057dd1247ea51260e3f9b4d60b77f62a4f9a7d8aab1be882dd7",
+    "note0.html": "283c7cfd854ec95c1313e6dd3a79a3a2dada93e7fa430104689bf5ef0bc9c124",
+    "note1.html": "7b2dbeea8f55393838f925e892e1b6fe84b367b5c4bf20deae62582ba8713dc2",
+    "note2.html": "547116aa7632ef1dbdf71c9b18903e78ee146897ad0e2e99f75fb2ecfcf4eeed",
+    "style.css": "aeabe5a8135bacc35a2f13a2a1aa0084bb7a906d2769986538bfd36ce344437d"
+  },
+  "small-garden": {
+    "0.svg": "46fd42bf44c7fb3b587ec3dbda092f1f1ba2d6a2a2e72c8368cf4fb091ad55ae",
+    "1.svg": "ddca40c99b5ec872e87717873c0303ec96bb50027c769a1c034d8b55c70f8aea",
+    "2.svg": "1d91eb9d313c5e070caff69c714fa42004186d76ceeeeef7025a7bef2608a3ef",
+    "404.html": "9e0087fcb6d5cb338dc9459f0caf4827c11728c542ad2954b066b7ad939595eb",
+    "about.html": "fe2f1b1745d1af1b4147adc617345767a066255f2b392391081dbbe2c3dbd05b",
+    "index.html": "9662d2e42c5e6b44cfe538ec4577a2a9e0138cd43049070975b94fc435b2b5af",
+    "note0.html": "53502441aa83a19354fd03271c5007f51d657bab7c5036db836972dea534dd55",
+    "note1.html": "88f58cf5f88bfde21e83eb14a7e62c38f181005fcd0dce56a8e11aeede264e2a",
+    "note2.html": "872ef38c5ab79680d589ac957c03870ba9ac31f58bb37726c6d79910355c89c8",
+    "style.css": "8a5e8c4895ce6cf356f141003e342400aba97375481091e742f770f837d084bc"
+  },
+  "still-roads": {
+    "0.webp": "ef24f97c67ab2efcb636ecd16bb79c8f0ef0f6b87b72e1f14523d10ff0e95d1b",
+    "1.webp": "b7b502cc35699ed3e465963f7e99e28c1a1c8df9a98e8c4170d3bbef4efd41bf",
+    "2.webp": "83f0c9c21719ddf108a994cd2dc29b1979b31065066f814d378863ebf4293f1c",
+    "404.html": "aaf6d61306ce8693afac36bb4d1830f7a5678b180da9694abbc050319e019166",
+    "about.html": "a00466bbcceaf31f2a1ae8391b5187245a977f1fd565ad237662c1bc8a01497b",
+    "index.html": "ca99bc29c97489ee58fcbe25eba8f1cefe50c10a457b3d2abc047b1bce4de187",
+    "mark.svg": "2eb002fb50d31c1c4a902dd2f63a4eeb706fb6fe985f519464e7d3529f145521",
+    "note0.html": "1d417a00a39544fd9f27834949be98f71b153aac9af5db4948da0b9578b0c87d",
+    "note1.html": "6e0b088be039b0115f657b2d88bb462a9736101a918d7cd971e5f14d1515b573",
+    "note2.html": "75ed74b0bed1e9db7278a1543f9cc2ecfda8e15a75f22801ce7c2f80c889407e",
+    "style.css": "0535ae8c7d865b23ab3532d6bb2a0d335b6bcf38b151c7b033ab73d32aec601b"
+  }
+}

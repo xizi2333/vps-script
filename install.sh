@@ -23,7 +23,7 @@ rev=$(get "https://api.github.com/repos/$repo/commits/main" | python3 -c 'import
 [[ $rev =~ ^[0-9a-f]{40}$ ]]
 dir=$(mktemp -d "$base/build.XXXXXXXX")
 trap 'rm -rf -- "$dir"' EXIT
-for file in VERSION xizi.sh install.sh core.py host.py services.py manager.py; do
+for file in VERSION xizi.sh install.sh core.py host.py services.py manager.py themes.json; do
   get "https://raw.githubusercontent.com/$repo/$rev/$file" -o "$dir/$file"
   case "$file" in
     *.sh) bash -n "$dir/$file";;
