@@ -407,13 +407,17 @@ esac
     call(HOOK, "start")
 
 
+def candidate_path(path):
+    return path.with_suffix(".new.json")
+
+
 def deploy(nodes):
     old = S.get("nodes", {})
     require(not XR.exists() or S.get("xrhash") == digest(XR), "非托管配置或配置被手动修改")
     for k, n in nodes.items():
         rule("https" if k == "v" else "hy2", n["port"], "tcp" if k == "v" else "udp")
     d = S["domain"]
-    candidate = XR.with_suffix(".new")
+    candidate = candidate_path(XR)
     if not XR.parent.parent.exists():
         XR.parent.parent.mkdir()
         XR.parent.parent.chmod(0o755)

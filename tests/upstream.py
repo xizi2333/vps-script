@@ -34,5 +34,6 @@ with tempfile.TemporaryDirectory() as path:
     v = dict(m.credentials("v"), port=443)
     h = dict(m.credentials("h"), port=8443)
     for ns in [dict(v=v), dict(h=h), dict(v=v, h=h)]:
-        (d / "check.json").write_text(json.dumps(m.config(ns, "example.org", 8443)))
-        m.call(d / "xray", "run", "-test", "-config", d / "check.json")
+        candidate = m.candidate_path(d / "config.json")
+        candidate.write_text(json.dumps(m.config(ns, "example.org", 8443)))
+        m.call(d / "xray", "run", "-test", "-config", candidate)
