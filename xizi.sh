@@ -57,7 +57,7 @@ case ${1:-} in
 version) cat VERSION; exit;;
 help|-h|--help) echo 'xizi [status|check|version|help|update|uninstall]'; exit;;
 esac
-[[ $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 13 使用 root 运行'; exit 1; }
+[[ $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 12/13 使用 root 运行'; exit 1; }
 exec 9>/run/xizi.lock
 flock -n 9 || { echo '已有管理操作'; exit 1; }
 py(){ python3 -I -c 'import sys;sys.path.insert(0,".");import manager;manager.main()' "$@"; }

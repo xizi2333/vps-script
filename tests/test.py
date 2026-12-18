@@ -21,7 +21,12 @@ class Suite(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.domain(s)
 
-    def test_web(self):
+    @patch("services.call")
+    def test_web(self, cmd):
+        cmd.return_value.stderr = "nginx version: nginx/1.22.1"
+        self.assertIn("ssl http2;", m.nginx("example.org"))
+        cmd.return_value.stderr = "nginx version: nginx/1.26.3"
+        self.assertIn("http2 on;", m.nginx("example.org"))
         m.S.update(public=444, backend=8001)
         t = m.nginx("example.org", True, True)
         self.assertIn("127.0.0.1:8001", t)

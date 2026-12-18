@@ -1,6 +1,12 @@
 from services import *
 
 
+def supported_debian():
+    import platform
+    info = platform.freedesktop_os_release()
+    return info.get("ID") == "debian" and info.get("VERSION_ID") in ("12", "13")
+
+
 def hub():
     p = chooseport("本机面板端口", S.get("hub", 8090), "tcp", S.get("hub"))
     service(
@@ -301,7 +307,7 @@ def checks(export=False):
     def test(name, result):
         rows.append(("通过 " if result else "异常 ") + name)
 
-    test("Debian 13", P("/etc/debian_version").read_text().startswith("13"))
+    test("Debian 12/13", supported_debian())
     test("磁盘可用超过 512 MiB", shutil.disk_usage("/").free > 512 * 1048576)
     test("SSH", ok("sshd", "-t") and (active("ssh") or active("ssh.socket")))
     test("时间同步", out("timedatectl", "show", "-p", "NTPSynchronized", "--value") == "yes")
@@ -450,9 +456,9 @@ def main():
     os.umask(0o022)
     try:
         require(
-            P("/etc/debian_version").read_text().startswith("13")
+            supported_debian()
             and out("dpkg", "--print-architecture") == "amd64",
-            "仅 Debian 13 amd64",
+            "仅 Debian 12/13 amd64",
         )
         for p in [ROOT, BACK]:
             require(not p.is_symlink(), "目录异常")

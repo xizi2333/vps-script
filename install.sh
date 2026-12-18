@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $EUID == 0 && -d /run/systemd/system ]] || { echo '需要 root 和 systemd'; exit 1; }
 . /etc/os-release
-[[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == amd64 ]] || { echo '仅支持 Debian 13 amd64'; exit 1; }
+[[ $ID == debian && ( $VERSION_ID == 12 || $VERSION_ID == 13 ) && $(dpkg --print-architecture) == amd64 ]] || { echo '仅支持 Debian 12/13 amd64'; exit 1; }
 umask 077
 repo=${1:-}
 if [[ $repo == --local ]]; then

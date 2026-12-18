@@ -1,6 +1,6 @@
 # xizi · VPS Manager
 
-面向个人 Debian 13 amd64 服务器的中文管理工具。以 root 运行，使用 systemd、Bash 与 Python 3 标准库。退出菜单后管理工具不常驻。
+面向个人 Debian 12/13 amd64 服务器的中文管理工具。以 root 运行，使用 systemd、Bash 与 Python 3 标准库。退出菜单后管理工具不常驻。
 
 **第一次使用请选一台空闲服务器。** 准备可用的云控制台和备用登录方式。已有其他面板、同名账户、Nginx、ACME 或 Xray 的服务器不建议直接部署。
 

@@ -1,6 +1,6 @@
 # vps-script 交接
 
-中文沟通。面向个人 Debian 13 amd64，保留 Bash 入口和 Python 3 标准库，无额外常驻管理进程。开发规范见 docs/规格.md。修改前核对 git status。每个逻辑阶段检查差异与测试后独立提交，未经用户同意不推送。
+中文沟通。面向个人 Debian 12/13 amd64，保留 Bash 入口和 Python 3 标准库，无额外常驻管理进程。开发规范见 docs/规格.md。修改前核对 git status。每个逻辑阶段检查差异与测试后独立提交，未经用户同意不推送。
 
 - install.sh 固定同一次提交。在线新增模块需同步下载清单，本地模式检查模板清单。xizi.sh 管理 TTY 和锁，结果码供向导分支使用。
 - core.py 负责状态、文件、下载及校验。host.py 管理系统、SSH、UFW。services.py 生成网站及协议配置。manager.py 协调菜单、Beszel、恢复、升级与卸载。

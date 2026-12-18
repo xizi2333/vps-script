@@ -91,6 +91,10 @@ def templates():
 
 
 def nginx(d, https=True, local=False):
+    version = call("nginx", "-v", capture=True).stderr
+    parts = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", version)
+    require(parts, "无法识别 Nginx 版本")
+    h2 = " ssl;\n http2 on;" if tuple(map(int, parts.groups())) >= (1,25,1) else " ssl http2;"
     public = S.get("public", 443)
     suffix = "" if public == 443 else ":" + str(public)
     listen = "127.0.0.1:" + str(S.get("backend", 8443)) if local else str(public)
@@ -103,8 +107,7 @@ server {{
 }}
 """ + (
         f"""server {{
- listen {listen} ssl;
- http2 on;
+ listen {listen}{h2}
  server_name {d};
  ssl_certificate {CERT}/fullchain.pem;
  ssl_certificate_key {CERT}/privkey.pem;
