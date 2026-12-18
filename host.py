@@ -1,0 +1,262 @@
+from core import *
+import secrets,shlex
+
+def swap(op=1):
+    call('swapon','--show')
+    p=P('/xizi.swap')
+    if op==1 and out('swapon','--noheadings','--show'):
+        print('已有 Swap，跳过');return
+    require(not p.is_symlink() and (not p.exists() or S.get('swap')),'已有外部文件')
+    f=P('/etc/fstab')
+    line='/xizi.swap none swap sw 0 0 # xizi'
+    if op!=3:
+        n=int(ask('Swap MiB',1024 if int(P('/proc/meminfo').read_text().split()[1])<=1048576 else 2048))
+        require(128<=n<=16384 and shutil.disk_usage('/').free>(n+512)*1048576,'容量或磁盘空间不足')
+        require(out('findmnt','-no','FSTYPE','/') in ('ext4','xfs'),'仅支持 ext4/xfs')
+    confirm('调整脚本管理的 Swap')
+    snapshot(f)
+    if p.exists():
+        if str(p) in out('swapon','--show'):call('swapoff',p)
+        p.unlink()
+    write(f,f.read_text().replace(line+'\n',''),0o644)
+    S['swap']=False;save()
+    if op!=3:
+        call('dd','if=/dev/zero','of='+str(p),'bs=1M','count='+str(n),'status=progress')
+        p.chmod(0o600)
+        call('mkswap',p)
+        call('swapon',p)
+        write(f,f.read_text().rstrip()+'\n'+line+'\n',0o644)
+        S['swap']=True;save()
+    call('systemctl','daemon-reload')
+    call('free','-h')
+
+def info():
+    call('hostnamectl')
+    call('uptime')
+    call('lscpu')
+    call('free','-h')
+    call('df','-h','/')
+    call('ip','-br','address')
+    call('timedatectl')
+    i=menu('创建 Swap','调整托管 Swap','删除托管 Swap','设置时区','设置主机名','启用时间同步')
+    if 1<=i<=3:swap(i)
+    if i==4:call('timedatectl','set-timezone',ask('时区，例如 Asia/Shanghai','UTC'))
+    if i==5:
+        name=ask('主机名')
+        require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}',name),'主机名无效')
+        call('hostnamectl','set-hostname',name)
+    if i==6:call('timedatectl','set-ntp','true')
+
+def upgrade():
+    call('apt-get','update')
+    call('apt-get','upgrade','--no-remove')
+
+def security():
+    apt('unattended-upgrades')
+    write('/etc/apt/apt.conf.d/52xizi','APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n',0o644)
+    call('systemctl','enable','--now','apt-daily.timer','apt-daily-upgrade.timer')
+
+def updates():
+    print('需要重启' if P('/run/reboot-required').exists() else '未发现重启标记',out('uname','-r'))
+    i=menu('刷新并检查更新','常规升级','开启自动安全更新','查看内核','清理 APT 缓存','撤销 xizi 自动更新设置')
+    if i==1:
+        call('apt-get','update');call('apt','list','--upgradable')
+    if i==2:upgrade()
+    if i==3:security()
+    if i==4:call('dpkg-query','-W','linux-image-*')
+    if i==5:clean()
+    if i==6:P('/etc/apt/apt.conf.d/52xizi').unlink(missing_ok=True)
+
+def bbr(auto=False):
+    keys=['net.core.default_qdisc','net.ipv4.tcp_congestion_control']
+    old=[out('sysctl','-n',k) for k in keys]
+    print(*old)
+    i=1 if auto else menu('启用 BBR + fq','恢复原值')
+    if not i:return
+    p=P('/etc/sysctl.d/99-xizi.conf')
+    if i==1:
+        if old==['fq','bbr']:return
+        require(not p.exists() or 'net' in S,'已有同名配置')
+        call('modprobe','tcp_bbr',check=False)
+        require('bbr' in out('sysctl','-n','net.ipv4.tcp_available_congestion_control').split(),'内核不支持')
+        S.setdefault('net',old);save()
+        write(p,keys[0]+'=fq\n'+keys[1]+'=bbr\n',0o644)
+        call('sysctl','-p',p)
+    else:
+        require('net' in S,'无记录')
+        for k,v in zip(keys,S['net']):call('sysctl','-w',k+'='+v)
+        p.unlink(missing_ok=True);S.pop('net');save()
+    call('sysctl',*keys)
+
+def sshports():
+    return [port(x.split()[1]) for x in out('sshd','-T').splitlines() if x.startswith('port ')]
+
+def ufwsnap():
+    for name in ('user.rules','user6.rules','after.init'):
+        p=P('/etc/ufw')/name
+        if p.exists():
+            b=snapshot(p)
+            if not P(str(b)+'.original').exists():shutil.copy2(b,str(b)+'.original')
+
+def rule(owner,p,proto='tcp',src='any'):
+    if not shutil.which('ufw'):return
+    args=['allow','from',src,'to','any','port',str(p),'proto',proto,'comment','xizi-'+owner]
+    if args in S.get('rules',[]):return
+    confirm(f'UFW 允许 {src} → {p}/{proto} ({owner})')
+    ufwsnap()
+    before=out('ufw','show','added')
+    call('ufw',*args)
+    if before!=out('ufw','show','added') and 'xizi-'+owner in out('ufw','show','added'):
+        S.setdefault('rules',[]).append(args);save()
+
+def prune(owner,keep=()):
+    for args in list(S.get('rules',[])):
+        if args[-1]!='xizi-'+owner or (int(args[6]),args[8]) in keep:continue
+        if yes('移除旧规则 '+' '.join(args)):
+            call('ufw','delete',*args)
+            S['rules'].remove(args);save()
+
+def enable():
+    apt('ufw')
+    if 'Status: active' in out('ufw','status'):return
+    require(not active('ssh.socket'),'请先人工确认 socket 激活的 SSH 端口')
+    for p in sshports():rule('ssh',p)
+    call('ufw','show','added')
+    confirm('请核对其他已有业务已放行，开启 UFW')
+    call('ufw','--force','enable')
+
+def firewall():
+    apt('ufw')
+    call('ufw','status','numbered')
+    i=menu('启用','添加放行规则','拒绝来源','删除规则','日志级别','停用','修改备注','备份规则','查看待启用规则')
+    if not i:return
+    if i==1:enable()
+    if i==9:call('ufw','show','added')
+    if i in (2,3,7):
+        ports=ranges(ask('端口 示例 8080，8080,8443，9000-9010，80,443,9000-9010'))
+        proto=ask('tcp / udp / both','tcp').lower()
+        require(proto in ('tcp','udp','both'),'协议错误')
+        src=ask('来源 IP 或 CIDR','any')
+        if src!='any':src=str(ipaddress.ip_network(src,strict=False))
+        comment=ask('备注，留空可清除')
+        require(not comment.startswith('xizi-') and len(comment)<100 and all(c.isprintable() for c in comment),'备注无效或保留')
+        if i==3 and proto!='udp':require(not any(a<=p<=b for a,b in ports for p in sshports()),'保护 SSH')
+        print(ports,proto,src,comment)
+        confirm('按输入添加或更新同条件规则（修改备注须输入完整原条件）')
+        ufwsnap()
+        for a,b in ports:
+            for t in (['tcp','udp'] if proto=='both' else [proto]):
+                call('ufw','deny' if i==3 else 'allow','from',src,'to','any','port',str(a) if a==b else f'{a}:{b}','proto',t,'comment',comment)
+    if i==4:
+        n=int(ask('规则编号'))
+        row=next((x for x in out('ufw','status','numbered').splitlines() if re.match(rf'^\[\s*{n}\]',x)),None)
+        require(row and re.match(r'^\[\s*\d+\]\s+\d+/(tcp|udp)\s',row),'复杂规则请人工处理')
+        require(int(row.split(']')[1].split('/')[0]) not in sshports(),'保护 SSH')
+        confirm(row);ufwsnap();call('ufw','delete',str(n))
+    if i==5:call('ufw','logging',ask('off/low/medium/high','low'))
+    if i==6:confirm('停止防火墙会暴露监听服务');call('ufw','disable')
+    if i==8:ufwsnap()
+    call('ufw','status','verbose')
+
+SSH=P('/etc/ssh/sshd_config')
+AUTH=P('/root/.ssh/authorized_keys')
+def sshchange(prefix,final=None):
+    require(active('ssh') and not active('ssh.socket'),'仅支持 ssh.service')
+    old=SSH.read_text()
+    require(not re.search(r'(?im)^\s*(match|listenaddress)\s',old),'存在特殊 SSH 策略，请手动管理')
+    b=snapshot(SSH)
+    if not P(str(b)+'.original').exists():shutil.copy2(b,str(b)+'.original')
+    tag='xizi-ssh-'+secrets.token_hex(4)
+    rollback=ROOT/'rollback-ssh'
+    write(rollback,f'#!/bin/sh\ncp -p {b} {SSH} && /usr/sbin/sshd -t && systemctl reload ssh\n',0o700)
+    call('systemd-run','--unit='+tag,'--on-active=5min',rollback)
+    def apply(data):
+        write(SSH,data)
+        call('sshd','-t')
+        print('\n'.join(l for l in out('sshd','-T').splitlines() if l.split()[0] in ['port','authenticationmethods','permitrootlogin','passwordauthentication']))
+        call('systemctl','reload','ssh')
+    try:
+        apply(prefix)
+        token=secrets.token_hex(6)
+        proof=ROOT/token
+        cmd='test "$SSH_CONNECTION" != '+shlex.quote(os.environ.get('SSH_CONNECTION',''))+' && '
+        if final:
+            cmd+=f'test "${{SSH_CONNECTION##* }}" = "{final[0]}" && '
+        print('五分钟内在新 root SSH 窗口登录后执行（原窗口请保留）\n'+cmd+f'touch {proof}')
+        confirm('完成独立登录验证后继续')
+        require(proof.exists() and active(tag+'.timer'),'没有新连接确认或已超时')
+        proof.unlink()
+        if final:
+            apply(final[1])
+            require(sshports()==[final[0]],'配置还有额外 Port')
+        call('systemctl','stop',tag+'.timer')
+    except BaseException:
+        call(rollback)
+        call('systemctl','stop',tag+'.timer',check=False)
+        raise
+
+def ssh(i=None):
+    old=SSH.read_text()
+    if not i:
+        print('\n'.join(x for x in out('sshd','-T').splitlines() if x.split()[0] in ('port','pubkeyauthentication','permitrootlogin','passwordauthentication','authenticationmethods','kbdinteractiveauthentication')))
+        i=menu('修改端口','添加 root 公钥','查看指纹','删除指定公钥','仅密钥登录','恢复上次配置','近期登录','允许 root 密码登录')
+    if i==1:
+        ports=sshports()
+        require(len(ports)==1,'多端口配置请人工处理')
+        p=chooseport('新端口（确认云防火墙可达）',secrets.randbelow(18000)+10000)
+        rule('ssh',p)
+        clean=re.sub(r'(?im)^\s*port\s+\d+.*$','',old)
+        sshchange(f'Port {p}\nPort {ports[0]}\n'+clean,(p,f'Port {p}\n'+clean))
+        prune('ssh',[(p,'tcp')])
+    if i in (2,4):
+        lines=AUTH.read_text().splitlines() if AUTH.exists() else []
+        if i==2:
+            print('Windows 用 ssh-keygen -t ed25519 -a 64 生成，粘贴 .pub 单行，不能粘贴私钥')
+            key=ask('公钥')
+            require(key.startswith(('ssh-ed25519 ','ssh-rsa ','ecdsa-sha2-')) and len(key.split())>=2,'格式错误')
+            call('ssh-keygen','-lf','-',data=key+'\n')
+            require(not any(key.split()[1] in l for l in lines),'公钥已存在')
+            lines.append(key)
+        else:
+            for n,l in enumerate(lines,1):print(n,l[:18],l[-24:])
+            n=int(ask('删除行号'))
+            require(0<n<=len(lines),'行号无效')
+            lines.pop(n-1)
+            require(any(l.startswith(('ssh-','ecdsa-')) for l in lines),'禁止删除最后一把可识别密钥')
+            confirm('确认其他密钥已验证可登录')
+        AUTH.parent.mkdir(mode=0o700,exist_ok=True)
+        snapshot(AUTH);write(AUTH,'\n'.join(lines)+'\n')
+    if i==3:call('ssh-keygen','-lf',AUTH)
+    if i==5:
+        require(AUTH.exists() and ok('ssh-keygen','-lf',AUTH),'先添加公钥')
+        confirm('已从新窗口确认 root 公钥可用，切换全局仅公钥')
+        sshchange('PubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAuthenticationMethods publickey\n'+old)
+    if i==6:
+        data=(BACK/'etc/ssh/sshd_config').read_text()
+        confirm('确认旧端口已放行并恢复上次 sshd_config');sshchange(data)
+    if i==7:call('journalctl','-u','ssh','-n','30','--no-pager')
+    if i==8:
+        confirm('放宽 SSH 安全策略，允许 root 密码登录，确保已设置强密码')
+        sshchange('PermitRootLogin yes\nPasswordAuthentication yes\nAuthenticationMethods any\n'+old)
+
+def clean():
+    call('du','-sh','/var/cache/apt/archives')
+    confirm('清理 APT 缓存');call('apt-get','clean')
+
+def logs(auto=False):
+    call('journalctl','--disk-usage')
+    i=1 if auto else menu('配置轮转与容量','查看服务日志','清理过期日志','清理 APT 缓存','撤销 Journal 设置','查看磁盘与备份','检查轮转')
+    p=P('/etc/systemd/journald.conf.d/90-xizi.conf')
+    if i==1:
+        apt('logrotate')
+        call('systemctl','enable','--now','logrotate.timer')
+        m=int(ask('日志上限 MiB',200));days=int(ask('保留天数',30))
+        require(20<=m<=4096 and 1<=days<=365,'超出范围')
+        write(p,f'[Journal]\nSystemMaxUse={m}M\nSystemMaxFileSize=20M\nMaxRetentionSec={days}day\nCompress=yes\n',0o644)
+    if i==5:p.unlink(missing_ok=True)
+    if i in (1,5):call('systemctl','restart','systemd-journald')
+    if i==2:call('journalctl','--no-pager','-n','40','-u',ask('服务','nginx'))
+    if i==3:confirm('清除超过30天的归档');call('journalctl','--vacuum-time=30d')
+    if i==4:clean()
+    if i==6:call('du','-h','--max-depth=1',BACK,'/var/log')
+    if i==7:call('logrotate','-d','/etc/logrotate.conf')
