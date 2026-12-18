@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -u
+cd "$(dirname "$(readlink -f "$0")")" || exit
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+choose(){
+  local mode=$1 title=$2 key seq i pos=0 n item
+  shift 2
+  local -a options=("$@") marks=()
+  n=$#
+  for ((i=0;i<n;i++)); do marks[i]=' '; [[ ${options[i]} == +* ]] && marks[i]=✓; done
+  while :; do
+    if [[ -t 0 && ${TERM:-dumb} != dumb ]]; then printf '\033[H\033[2J'; fi
+    printf '\n  %s\n──────────────────────────────────\n' "$title"
+    for ((i=0;i<n;i++)); do
+      item=${options[i]#+}
+      [[ $mode == multi ]] && item="[${marks[i]}] $item"
+      if ((i==pos)); then printf ' >'; else printf '  '; fi
+      printf ' %2d  %s\n' "$((i+1))" "$item"
+    done
+    echo '  0 返回 / 退出    ↑↓ 移动   回车确认'
+    [[ $mode == multi ]] && echo '  空格或编号切换    A 全选   N 清空   S 继续'
+    printf '  选择 > '
+    if [[ -t 0 && ${TERM:-dumb} != dumb ]]; then
+      IFS= read -rsn1 key || return 1
+      if [[ $key == $'\e' ]]; then
+        IFS= read -rsn2 -t .25 seq || continue
+        case $seq in '[A') pos=$(((pos+n-1)%n));; '[B') pos=$(((pos+1)%n));; esac
+        continue
+      fi
+      if [[ $key == 1 && $n -ge 10 ]]; then
+        IFS= read -rsn1 -t .7 seq && key+=$seq
+      fi
+    else IFS= read -r key || return 1; fi
+    echo
+    case $key in
+      0|q|Q) return 1;;
+      [1-9]|1[0-9]) ((key<=n)) || continue; pos=$((key-1));;
+      ''|s|S)
+        if [[ $mode == multi ]]; then
+          PICKS=()
+          for ((i=0;i<n;i++)); do [[ ${marks[i]} == ✓ ]] && PICKS+=("$i"); done
+          return 0
+        fi;;
+      a|A|n|N) if [[ $mode == multi ]]; then
+        for ((i=0;i<n;i++)); do if [[ ${key,,} == a ]]; then marks[i]=✓; else marks[i]=' '; fi; done
+      fi; continue;;
+      ' ') ;;
+      *) continue;;
+    esac
+    if [[ $mode != multi ]]; then RESULT=$pos; return 0; fi
+    if [[ ${marks[pos]} == ✓ ]]; then marks[pos]=' '; else marks[pos]=✓; fi
+  done
+}
+[[ ${BASH_SOURCE[0]} != "$0" ]] && return
+case ${1:-} in
+version) cat VERSION; exit;;
+help|-h|--help) echo 'xizi [status|check|version|help|update|uninstall]'; exit;;
+esac
+[[ $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 13 使用 root 运行'; exit 1; }
+exec 9>/run/xizi.lock
+flock -n 9 || { echo '已有管理操作'; exit 1; }
+py(){ python3 -I -c 'import sys;sys.path.insert(0,".");import manager;manager.main()' "$@"; }
+case ${1:-} in
+update) bash install.sh "$(cat repo)" update; exit;;
+status|check|uninstall) py "$1"; exit;;
+'') ;;
+*) exit 2;;
+esac
+menus=(系统信息与资源 系统更新 网络与BBR SSH安全 UFW防火墙 网站与证书 Xray节点 Beszel监控 综合健康检查 日志与磁盘 软件更新中心 脚本与卸载 新服务器引导部署)
+while :; do
+  title=$(py status) || exit 1
+  choose one "$title" "${menus[@]}" || break
+  case $RESULT in
+    12)
+      if py resume; then py run
+      else
+        choose multi 引导部署 +系统更新 +Swap +BBR +防火墙 +安全更新 +网站证书 +Xray +Beszel +日志 SSH密钥 || continue
+        py plan "${PICKS[@]}"
+      fi;;
+    6)
+      if py newnode; then
+        choose multi 选择协议 '+VLESS Reality Vision' '+Hysteria2' || continue
+        py nodes "${PICKS[@]}"
+      else py 6; fi;;
+    *) py "$RESULT";;
+  esac
+  read -rp '回车返回菜单 ' || break
+done
