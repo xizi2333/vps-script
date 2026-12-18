@@ -118,14 +118,23 @@ def updatebin(kind):
     old = S.copy()
     changed = []
     try:
+        for n in names:
+            require((BIN / n).is_file() and digest(BIN / n) == S[n + "Hash"], "程序缺失或已修改")
+            snapshot(BIN / n)
         if "beszel" in names:
             call("systemctl", "stop", "beszel")
-            call("tar", "-czf", BACK / "beszel.tar.gz", "-C", "/var/lib", "beszel")
+            backup = BACK / "beszel.tar.gz"
+            with tempfile.TemporaryDirectory(dir=BACK) as td:
+                archive = P(td) / backup.name
+                call("tar", "-czf", archive, "-C", "/var/lib", "beszel")
+                call("tar", "-tzf", archive, capture=True)
+                archive.chmod(0o600)
+                archive.replace(backup)
         for n in names:
-            binary(n, meta)
             changed.append(n)
+            binary(n, meta, backed_up=True)
             if n == "xray":
-                call(BIN / n, "run", "-test", "-config", XR)
+                call("runuser", "-u", "xray", "--", BIN / n, "run", "-test", "-config", XR)
             call("systemctl", "restart", n)
             time.sleep(2)
             require(active(n), "启动失败")
@@ -134,7 +143,7 @@ def updatebin(kind):
             restore(BIN / n, BACK / (BIN / n).relative_to("/"))
         S.update(old)
         save()
-        for n in names:
+        for n in set(changed) | ({"beszel"} if "beszel" in names and not active("beszel") else set()):
             call("systemctl", "restart", n, check=False)
         print("已尝试恢复程序。若数据库版本不兼容，停服后从 beszel.tar.gz 恢复数据")
         raise
@@ -168,26 +177,49 @@ def dropunit(n):
 
 def remove(kind):
     confirm("移除托管组件 " + kind)
+    purge_data = kind == "beszel" and S.get("mode") and yes("永久删除此安装的 Beszel 数据及管理员信息")
     if kind == "website":
         require(S.get("web") and not S.get("nodes"), "请先卸载 Xray，或检查站点是否托管")
+        purge_site = S.get("theme") and yes("永久删除托管网站（保留证书及 ACME 账户）")
+        require(not CONF.exists() or CONF.read_text().startswith("# xizi\n"), "站点配置归属不符")
+        require(not SITE.is_symlink(), "站点目录为外部链接")
+        old = snapshot(CONF)
+        CONF.unlink(missing_ok=True)
+        try:
+            call("nginx", "-t")
+            call("systemctl", "reload", "nginx")
+        except BaseException:
+            restore(CONF, old)
+            raise
         call("systemctl", "disable", "--now", "xizi-acme.timer", check=False)
-        for p in [UNIT / "xizi-acme.timer", UNIT / "xizi-acme.service", CONF]:
+        for p in [UNIT / "xizi-acme.timer", UNIT / "xizi-acme.service"]:
             p.unlink(missing_ok=True)
         call("systemctl", "daemon-reload")
-        call("nginx", "-t")
-        call("systemctl", "reload", "nginx")
-        prune("http")
-        prune("https")
         S.pop("domain", None)
-        if yes("永久删除托管网站（保留证书及 ACME 账户）") and S.get("theme"):
+        if purge_site and SITE.exists():
             shutil.rmtree(SITE)
             S.pop("theme", None)
         save()
+        prune("http")
+        prune("https")
         return
-    for n in ["xray"] if kind == "xray" else ["beszel-agent", "beszel"]:
-        if n + "Hash" not in S:
-            continue
+    names = ["xray"] if kind == "xray" else ["beszel-agent", "beszel"]
+    names = [n for n in names if n + "Hash" in S]
+    require(names, "没有托管的组件")
+    for n in names:
+        unit = UNIT / (n + ".service")
+        require(not unit.is_symlink() and (not unit.exists() or unit.read_text().startswith("# xizi\n")), "服务归属不符")
         require(digest(BIN / n) == S[n + "Hash"], "程序被更改，停止")
+    if kind == "xray" and S.get("nodes"):
+        require(S.get("xrhash") == digest(XR), "Xray 配置已被修改")
+        require(not S.get("hook") or digest(HOOK) == S["hook"], "钩子已被修改")
+        call("systemctl", "stop", "xray")
+        try:
+            applyweb(nginx(S["domain"]))
+        except BaseException:
+            call("systemctl", "start", "xray")
+            raise
+    for n in names:
         dropunit(n)
         (BIN / n).unlink()
         S.pop(n + "Hash")
@@ -196,15 +228,15 @@ def remove(kind):
     if kind == "xray":
         hop({})
         if S.get("nodes"):
-            applyweb(nginx(S["domain"]))
             S.pop("nodes")
             if XR.exists() and S.get("xrhash") == digest(XR):
                 snapshot(XR)
                 XR.unlink()
             P("/root/xizi-links.txt").unlink(missing_ok=True)
+        save()
         prune("hy2")
     else:
-        if S.get("mode") and yes("永久删除此安装的 Beszel 数据及管理员信息"):
+        if purge_data:
             for n in ["beszel-agent"] + (["beszel"] if S.get("hub") else []):
                 path = P("/var/lib") / n
                 if path.exists() and path.stat().st_uid == S["uidxizi"]:
@@ -212,6 +244,7 @@ def remove(kind):
         for key in ("hub", "mode", "remotePort"):
             S.pop(key, None)
         (ROOT / "agent.env").unlink(missing_ok=True)
+        save()
         prune("agent")
     save()
 
@@ -409,6 +442,26 @@ def service_action(n):
         call("journalctl", "--no-pager", "-u", n, "-n", "30")
 
 
+def rollback_manager(base):
+    current, previous = base / "current", base / "previous"
+    before, after = current.resolve(), previous.resolve()
+    require(before != after, "无独立上版")
+    for link in (current, previous):
+        target = link.resolve()
+        require(link.is_symlink() and target.parent == base and target.name.startswith("build.")
+                and (target / "xizi.sh").is_file(), "安装路径无效")
+    with tempfile.TemporaryDirectory(dir=base) as td:
+        swap = P(td)
+        (swap / "next").symlink_to(after)
+        (swap / "old").symlink_to(before)
+        (swap / "next").replace(current)
+        try:
+            (swap / "old").replace(previous)
+        except BaseException:
+            (swap / "old").replace(current)
+            raise
+
+
 def manage():
     i = menu("服务控制", "卸载", "查看备份", "返回上个管理程序版本")
     if i == 1:
@@ -425,7 +478,9 @@ def manage():
         base = P("/usr/local/lib/xizi")
         require((base / "previous/xizi.sh").exists(), "无上版")
         confirm("切换上个版本后请退出重新运行")
-        call("ln", "-sfn", (base / "previous").resolve(), base / "current")
+        rollback_manager(base)
+        print("已切换版本，请重新启动 xizi")
+        raise SystemExit(11)
 
 
 def wizard(args):

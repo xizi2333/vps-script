@@ -295,7 +295,7 @@ def release(repo, tag="latest"):
         return meta
 
 
-def binary(name, meta):
+def binary(name, meta, backed_up=False):
     target = BIN / name
     require(not target.exists() or S.get(name + "Hash") == digest(target), f"{name} 非托管或已更改")
     asset = "Xray-linux-64.zip" if name == "xray" else name + "_linux_amd64.tar.gz"
@@ -311,7 +311,8 @@ def binary(name, meta):
         else:
             extract(p, P(d) / "unpack")
             data = next((P(d) / "unpack").rglob(name)).read_bytes()
-        snapshot(target)
+        if not backed_up:
+            snapshot(target)
         write(target, data, 0o755)
         S[name + "Hash"] = digest(target)
         S[name + "Version"] = meta["tag_name"]

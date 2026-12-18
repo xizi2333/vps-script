@@ -95,6 +95,7 @@ while :; do
     *) py "$RESULT";;
   esac
   rc=$?
+  if [[ $rc == 11 ]]; then break; fi
   [[ -f ./manager.py ]] || break
   if [[ $rc != 10 ]]; then read -rp '回车返回菜单 ' || break; fi
 done
