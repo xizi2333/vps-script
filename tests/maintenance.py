@@ -122,6 +122,14 @@ class Maintenance(unittest.TestCase):
             mock.assert_any_call(self.base / "rollback-ssh")
             self.assertEqual(ssh.read_text(),"Port 22\n")
 
+    def test_node_back_preserves_live_state(self):
+        m.S["nodes"] = {"h": {"port":443, "hop":"20000-20099", "name":"test"}}
+        with patch.object(core, "prompt", side_effect=["", "", "", "", core.Back(), "21000-21099", "y"]), \
+             patch("services.busy", return_value=False):
+            result = m.node_form("h")
+        self.assertEqual(result["h"]["hop"], "21000-21099")
+        self.assertEqual(m.S["nodes"]["h"]["hop"], "20000-20099")
+
     def test_field_back(self):
         with patch.object(core, "prompt", side_effect=["80", core.Back(), "443", "tcp"]):
             self.assertEqual(core.fields(("port","",core.port),("protocol","",str)),["443","tcp"])

@@ -481,36 +481,66 @@ def nodes(keys=None):
         call("usermod", "-aG", "xizi-cert", "xray")
     if not S.get("xrayHash"):
         binary("xray", release("XTLS/Xray-core", ask("Xray 版本 latest 或 v版本号", "latest")))
-    old = S.get("nodes", {})
-    prefix = ask("新增节点前缀", "xizi")
-    result = {}
-    for k in keys:
-        n = old[k].copy() if k in old else credentials(k)
-        label = "VLESS" if k == "v" else "HY2"
-        n["name"] = ask(label + " 名称", n.get("name", prefix + "-" + label))
-        if k == "v":
-            n["port"] = chooseport("VLESS TCP", S["public"], "tcp", S["public"], [80, S["backend"]])
-        else:
-            n["port"] = chooseport("HY2 UDP", n.get("port", 8443), "udp", n.get("port"))
-            n["hop"] = ""
-            if yes("启用端口跳跃"):
-                while True:
-                    try:
-                        choices = ranges(
-                            ask("单个连续范围，如 20000-20099", old.get(k, {}).get("hop") or "20000-20099")
-                        )
-                        require(len(choices) == 1, "只支持一个连续范围")
-                        a, b = choices[0]
-                        require(a < b and not a <= n["port"] <= b and not busy("udp", a, b), "范围冲突，请更换")
-                        n["hop"] = f"{a}-{b}"
-                        break
-                    except ValueError as e:
-                        print(e)
-        result[k] = n
-    print("保留以下入站", [(v["name"], v["port"], v.get("hop")) for v in result.values()])
-    confirm("应用并重启 Xray，未选择的协议会被移除")
-    deploy(result)
+    selected = node_form(keys)
+    if selected is None:
+        print("已取消，未应用节点配置")
+        return False
+    deploy(selected)
     print("可从节点菜单查看或导出链接")
+
+
+def node_form(keys):
+    old = S.get("nodes", {})
+    result = {k: old[k].copy() if k in old else credentials(k) for k in keys}
+    prefix = "xizi"
+    steps = ["prefix"] if any(k not in old for k in keys) else []
+    for k in keys:
+        steps += [k + "name", k + "port"]
+    hopping = bool(old.get("h", {}).get("hop"))
+    if "h" in keys:
+        steps.append("toggle")
+    index = 0
+    while True:
+        sequence = steps + (["range"] if hopping and "h" in keys else []) + ["confirm"]
+        step = sequence[index]
+        try:
+            if step == "prefix":
+                prefix = ask("新增节点前缀", prefix)
+            elif step.endswith("name"):
+                n = result[step[0]]
+                label = "VLESS" if step[0] == "v" else "HY2"
+                n["name"] = ask(label + " 名称", n.get("name", prefix + "-" + label))
+            elif step == "vport":
+                result["v"]["port"] = chooseport("VLESS TCP", result["v"].get("port", S["public"]),
+                                                  "tcp", S["public"], [80, S["backend"]])
+            elif step == "hport":
+                result["h"]["port"] = chooseport("HY2 UDP", result["h"].get("port", 8443),
+                                                  "udp", old.get("h", {}).get("port"))
+            elif step == "toggle":
+                v = ask("启用端口跳跃 y/n", "y" if hopping else "n").lower()
+                require(v in ("y", "n"), "请输入 y 或 n")
+                hopping = v == "y"
+            elif step == "range":
+                n = result["h"]
+                choices = ranges(ask("单个连续范围，如 20000-20099", n.get("hop") or "20000-20099"))
+                require(len(choices) == 1, "只支持一个连续范围")
+                a, b = choices[0]
+                require(a < b and not a <= n["port"] <= b and not busy("udp", a, b), "范围冲突，请更换")
+                n["hop"] = f"{a}-{b}"
+            else:
+                if "h" in result and not hopping:
+                    result["h"]["hop"] = ""
+                print("保留以下入站", [(v["name"], v["port"], v.get("hop")) for v in result.values()])
+                if not yes("应用并重启 Xray，未选择的协议会被移除"):
+                    return None
+                return result
+            index += 1
+        except Back:
+            if not index:
+                raise
+            index -= 1
+        except ValueError as exc:
+            print(exc)
 
 
 def xmenu():
