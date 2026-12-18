@@ -2,10 +2,14 @@
 import os, pty, select, subprocess, time
 
 master, slave = pty.openpty()
-proc = subprocess.Popen(["bash", "-c", """source ./xizi.sh
+proc = subprocess.Popen(["bash", "-c", """export TERM=xterm
+source ./xizi.sh
 choose one Main {1..13} || exit 2
 echo result=$RESULT
 python3 -B -c 'from manager import page, manage, S; S["xrayHash"]="fake"; page(manage); print("done")'
+choose one Main a b && exit 3
+finish_menu
+echo shell-ready
 """], stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 pending = b""
@@ -23,16 +27,20 @@ def expect(text):
 
 try:
     expect("选择 > ")
-    os.write(master, b"1")
+    os.write(master, b"\x7f\x08" * 10 + b"1")
     time.sleep(.85)
     os.write(master, b"3\x7f2\r")
     expect("result=11")
     for label, keys in [("服务控制", b"1\r"), ("xray", b"1\r"),
-                        ("停止", b"\x7f"), ("xray", b"\x08"), ("服务控制", b"0\r")]:
+                        ("停止", b"\x7f\x08" * 8 + b"\r"), ("编号无效", b"0\r"),
+                        ("xray", b"0\r"), ("服务控制", b"0\r")]:
         expect(label)
         expect(" > ")
         os.write(master, keys)
     expect("done")
+    expect("选择 > ")
+    os.write(master, b"0\r")
+    expect("\x1b[2J\x1b[Hshell-ready")
     assert proc.wait(timeout=3) == 0
     print("PTY navigation OK")
 finally:

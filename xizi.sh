@@ -18,7 +18,7 @@ choose(){
       if ((i==pos)); then printf ' >'; else printf '  '; fi
       printf ' %2d  %s\n' "$((i+1))" "$item"
     done
-    echo '  编号 + 回车   ↑↓ 移动   空输入退格或 0 回车返回'
+    echo '  编号 + 回车   ↑↓ 移动   0 + 回车返回（主菜单退出）'
     [[ $mode == multi ]] && echo '  空格或编号切换    A 全选   N 清空   S 继续'
     printf '  选择 > %s' "$digits"
     if [[ -t 0 && ${TERM:-dumb} != dumb ]]; then
@@ -27,7 +27,7 @@ choose(){
         case $key in
           [0-9]) if (( ${#digits}<2 )); then digits+=$key; printf '%s' "$key"; fi;;
           $'\177'|$'\b')
-            [[ -n $digits ]] || return 1
+            [[ -n $digits ]] || continue
             digits=${digits%?}; printf '\b \b';;
           '') key=$digits; digits=''; break;;
           *) digits=''; break;;
@@ -58,6 +58,11 @@ choose(){
     if [[ $mode != multi ]]; then RESULT=$pos; return 0; fi
     if [[ ${marks[pos]} == ✓ ]]; then marks[pos]=' '; else marks[pos]=✓; fi
   done
+}
+finish_menu(){
+  if [[ -t 1 ]]; then
+    if [[ ${TERM:-dumb} != dumb ]]; then printf '\033[2J\033[H'; else printf '\n'; fi
+  fi
 }
 [[ ${BASH_SOURCE[0]} != "$0" ]] && return
 case ${1:-} in
@@ -97,5 +102,11 @@ while :; do
   rc=$?
   if [[ $rc == 11 ]]; then break; fi
   [[ -f ./manager.py ]] || break
-  if [[ $rc != 10 ]]; then read -rp '回车返回菜单 ' || break; fi
+  if [[ $rc != 10 ]]; then
+    while :; do
+      read -rp '0 + 回车返回主菜单 > ' reply || break 2
+      [[ $reply == 0 || ! -t 0 ]] && break
+    done
+  fi
 done
+finish_menu

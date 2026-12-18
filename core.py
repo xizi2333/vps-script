@@ -62,7 +62,7 @@ def prompt(label, secret=False):
                 return "".join(chars)
             if ch in ("\b", "\x7f"):
                 if not chars:
-                    raise Back
+                    continue
                 old = chars.pop()
                 if not secret:
                     width = 2 if unicodedata.east_asian_width(old) in ("W", "F") else 1
@@ -77,7 +77,10 @@ def prompt(label, secret=False):
 
 
 def ask(title, default=""):
-    return prompt(f"{title} [{default}] > ").strip() or str(default)
+    value = prompt(f"{title} [{default}] > ").strip()
+    if value == "0" and sys.stdin.isatty():
+        raise Back
+    return value or str(default)
 
 
 def fields(*steps):
@@ -111,10 +114,6 @@ def page(action):
             continue
         if not sys.stdin.isatty():
             return
-        try:
-            prompt("回车继续本菜单，退格返回上一级 ")
-        except Back:
-            return
 
 
 def yes(title):
@@ -129,10 +128,7 @@ def menu(*items):
     for i, t in enumerate(items, 1):
         print(f"{i:2}. {t}")
     while True:
-        try:
-            v = ask("编号 + 回车，退格或 0 返回", 0)
-        except Back:
-            raise LeaveMenu from None
+        v = prompt("编号 + 回车，0 + 回车返回 > ").strip()
         if v == "0" and sys.stdin.isatty():
             raise LeaveMenu
         if v.isdecimal() and len(v) <= 2 and 0 <= int(v) <= len(items):

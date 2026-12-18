@@ -32,7 +32,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/vps-script/main/instal
 
 | 命令 | 用途 |
 |---|---|
-| `xizi` | 编号后按回车，主菜单支持方向键，多选用空格。退格删字，空输入退格或菜单输入 0 回车返回上级 |
+| `xizi` | 编号后按回车，主菜单支持方向键，多选用空格。退格只删字，0 加回车返回，主菜单输入 0 加回车清屏退出 |
 | `xizi status` | 本机概览 |
 | `xizi check` | 输出脱敏项目检查，存在异常时退出码 1 |
 | `xizi update` | 在线安装更新管理程序，退出重进生效 |
