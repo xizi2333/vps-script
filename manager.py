@@ -60,7 +60,6 @@ def monitor():
         call("ufw", "status", "numbered")
         confirm("核实没有其他宽泛放行此端口的规则")
         listen = "0.0.0.0:" + str(portnum)
-        S["remotePort"] = portnum
     S["mode"] = mode
     save()
     key = ask("粘贴面板公钥，0 稍后配置")
@@ -86,6 +85,9 @@ def monitor():
         require(P(listen).is_socket(), "Socket 未生成")
     else:
         require(busy("tcp", portnum, portnum), "Agent 未监听")
+        S["remotePort"] = portnum
+        save()
+        prune("agent", [(portnum, "tcp")], source=src)
     print("请在面板确认绿色在线及 systemd 指标")
 
 

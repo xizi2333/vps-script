@@ -134,35 +134,52 @@ def ufwsnap():
                 shutil.copy2(b, str(b) + ".original")
 
 
+def find_rule(current, p, proto, src):
+    for line in current.splitlines():
+        if not line.startswith("ufw allow "):
+            continue
+        body, _, note = line[10:].partition(" comment ")
+        if src == "any" and body in (f"{p}/{proto}", str(p)):
+            return note.strip("'")
+        words = body.split()
+        if not set(words) <= {"from", src, "to", "any", "proto", proto, "port", str(p)}:
+            continue
+        pairs = dict(zip(words[::2], words[1::2]))
+        if (pairs.get("from", "any") == src and pairs.get("to", "any") == "any"
+                and pairs.get("proto") == proto and pairs.get("port") == str(p)):
+            return note.strip("'")
+    return None
+
+
 def rule(owner, p, proto="tcp", src="any"):
     if not shutil.which("ufw"):
         return
     args = ["allow", "from", src, "to", "any", "port", str(p), "proto", proto, "comment", "xizi-" + owner]
     current = out("ufw", "show", "added")
-    if args in S.get("rules", []) and any(
-        "xizi-" + owner in l and re.search(rf"\b{p}\b", l) for l in current.splitlines()
-    ):
+    found = find_rule(current, p, proto, src)
+    if args in S.get("rules", []) and found == args[-1]:
         return
     if args in S.get("rules", []):
         S["rules"].remove(args)
         save()
-    if src == "any" and any(
-        re.search(rf"\ballow (?:{p}/{proto}\b|(?:proto {proto} )?from any to any port {p}\b)", l)
-        for l in current.splitlines()
-    ):
+    if found is not None:
         return
     confirm(f"UFW 允许 {src} → {p}/{proto} ({owner})")
     ufwsnap()
-    before = out("ufw", "show", "added")
     call("ufw", *args)
-    if before != out("ufw", "show", "added") and "xizi-" + owner in out("ufw", "show", "added"):
+    if find_rule(out("ufw", "show", "added"), p, proto, src) == args[-1]:
         S.setdefault("rules", []).append(args)
         save()
 
 
-def prune(owner, keep=()):
+def prune(owner, keep=(), source=None):
     for args in list(S.get("rules", [])):
-        if args[-1] != "xizi-" + owner or (int(args[6]), args[8]) in keep:
+        if args[-1] != "xizi-" + owner or ((int(args[6]), args[8]) in keep and source in (None, args[2])):
+            continue
+        if find_rule(out("ufw", "show", "added"), args[6], args[8], args[2]) != args[-1]:
+            print("规则已变更，保留现场配置")
+            S["rules"].remove(args)
+            save()
             continue
         if yes("移除旧规则 " + " ".join(args)):
             call("ufw", "delete", *args)
@@ -175,7 +192,11 @@ def enable():
     if "Status: active" in out("ufw", "status"):
         return
     require(not active("ssh.socket"), "请先人工确认 socket 激活的 SSH 端口")
-    for p in sshports():
+    ports = sshports()
+    require(ports, "未识别 SSH 监听端口，停止启用 UFW")
+    connection = os.environ.get("SSH_CONNECTION", "").split()
+    require(not connection or int(connection[-1]) in ports, "当前会话端口不在 SSH 配置中")
+    for p in ports:
         rule("ssh", p)
     call("ufw", "show", "added")
     confirm("请核对其他已有业务已放行，开启 UFW")

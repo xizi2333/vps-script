@@ -82,6 +82,46 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(p.read_text(), "# xizi\noriginal")
         self.assertIn("domain", m.S)
 
+    def test_ufw_exact_match(self):
+        rules = ("ufw allow 443/tcp comment 'xizi-https'\n"
+                 "ufw allow proto tcp from 192.0.2.10 to any port 45876 comment 'xizi-agent'\n")
+        self.assertEqual(host.find_rule(rules, 443, "tcp", "any"), "xizi-https")
+        self.assertIsNone(host.find_rule(rules, 443, "udp", "any"))
+        self.assertIsNone(host.find_rule(rules, 45876, "tcp", "192.0.2.1"))
+        self.assertEqual(host.find_rule(rules, 45876, "tcp", "192.0.2.10"), "xizi-agent")
+
+    def test_manual_rule_preserved(self):
+        m.S["rules"] = [["allow","from","any","to","any","port","443","proto","tcp","comment","xizi-https"]]
+        with patch.object(host,"out",return_value="ufw allow 443/tcp comment 'manual'"), \
+             patch.object(host,"call") as run, patch.object(host,"save"):
+            host.prune("https")
+            run.assert_not_called()
+
+    def test_no_ssh_detected(self):
+        with patch.object(host,"apt"), patch.object(host,"out",return_value="inactive"), \
+             patch.object(host,"active",return_value=False), patch.object(host,"sshports",return_value=[]), \
+             patch.object(host,"call") as run:
+            with self.assertRaises(ValueError):
+                host.enable()
+            run.assert_not_called()
+
+    def test_ssh_cancel_restores(self):
+        ssh = self.base / "sshd_config"
+        ssh.write_text("Port 22\n")
+        def run(*cmd, **kwargs):
+            if cmd[0] == self.base / "rollback-ssh":
+                ssh.write_text("Port 22\n")
+        with patch.multiple(host, SSH=ssh, ROOT=self.base), \
+             patch.object(host, "active",side_effect=lambda n: n=="ssh"), \
+             patch.object(host, "out",return_value=""), patch.object(host, "call",side_effect=run) as mock, \
+             patch.object(host, "confirm",side_effect=core.Back), \
+             patch.object(host, "write",side_effect=lambda p,d,*a:p.write_text(d)), \
+             patch.object(host.P,"glob",return_value=[]):
+            with self.assertRaises(core.Back):
+                host.sshchange("Port 2222\nPort 22\n")
+            mock.assert_any_call(self.base / "rollback-ssh")
+            self.assertEqual(ssh.read_text(),"Port 22\n")
+
     def test_field_back(self):
         with patch.object(core, "prompt", side_effect=["80", core.Back(), "443", "tcp"]):
             self.assertEqual(core.fields(("port","",core.port),("protocol","",str)),["443","tcp"])
