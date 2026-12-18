@@ -1,0 +1,42 @@
+"""Exercise navigation through a PTY without modifying the host."""
+import os, pty, select, subprocess, time
+
+master, slave = pty.openpty()
+proc = subprocess.Popen(["bash", "-c", """source ./xizi.sh
+choose one Main {1..13} || exit 2
+echo result=$RESULT
+python3 -B -c 'from manager import page, manage, S; S["xrayHash"]="fake"; page(manage); print("done")'
+"""], stdin=slave, stdout=slave, stderr=slave)
+os.close(slave)
+pending = b""
+
+
+def expect(text):
+    global pending
+    end = time.monotonic() + 5
+    while text.encode() not in pending:
+        remaining = end - time.monotonic()
+        assert remaining > 0 and select.select([master], [], [], remaining)[0], (text, pending)
+        pending += os.read(master, 4096)
+    pending = pending.split(text.encode(), 1)[1]
+
+
+try:
+    expect("选择 > ")
+    os.write(master, b"1")
+    time.sleep(.85)
+    os.write(master, b"3\x7f2\r")
+    expect("result=11")
+    for label, keys in [("服务控制", b"1\r"), ("xray", b"1\r"),
+                        ("停止", b"\x7f"), ("xray", b"\x08"), ("服务控制", b"0\r")]:
+        expect(label)
+        expect(" > ")
+        os.write(master, keys)
+    expect("done")
+    assert proc.wait(timeout=3) == 0
+    print("PTY navigation OK")
+finally:
+    os.close(master)
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()

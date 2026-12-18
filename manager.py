@@ -69,7 +69,7 @@ def monitor():
         return False
     require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [\w.@-]+)?", key), "需要面板 ed25519 公钥")
     call("ssh-keygen", "-lf", "-", data=key + "\n")
-    token = getpass.getpass("Agent Token（隐藏）> ")
+    token = prompt("Agent Token（隐藏）> ", secret=True)
     require(re.fullmatch("[a-zA-Z0-9._~+/=-]+", token), "Token 无效")
     if "beszel-agentHash" not in S:
         binary("beszel-agent", meta)
@@ -219,9 +219,9 @@ def remove(kind):
 def uninstall():
     i = menu("仅移除管理程序", "卸载单个组件", "移除全部托管业务及管理程序")
     if i == 2:
-        n = menu("Xray", "Beszel", "网站配置及续期定时器")
-        if n:
-            remove(["", "xray", "beszel", "website"][n])
+        page(remove_menu)
+        if sys.stdin.isatty():
+            raise Back
     if i == 3:
         if "xrayHash" in S:
             remove("xray")
@@ -249,6 +249,12 @@ def uninstall():
                 shutil.rmtree(ref.resolve())
                 ref.unlink()
         raise SystemExit(0)
+
+
+def remove_menu():
+    n = menu("Xray", "Beszel", "网站配置及续期定时器")
+    if n:
+        remove(["", "xray", "beszel", "website"][n])
 
 
 def status():
@@ -386,7 +392,13 @@ def control():
     i = menu(*names)
     if not i:
         return
-    n = names[i - 1]
+    page(lambda: service_action(names[i - 1]))
+    if sys.stdin.isatty():
+        raise Back
+
+
+def service_action(n):
+    print(n)
     j = menu("启动", "停止", "重启", "查看状态", "日志")
     if j in (1, 2, 3):
         confirm("操作 " + n)
@@ -400,9 +412,13 @@ def control():
 def manage():
     i = menu("服务控制", "卸载", "查看备份", "返回上个管理程序版本")
     if i == 1:
-        control()
+        page(control)
+        if sys.stdin.isatty():
+            raise Back
     if i == 2:
-        uninstall()
+        page(uninstall)
+        if sys.stdin.isatty():
+            raise Back
     if i == 3:
         call("du", "-ah", BACK)
     if i == 4:
@@ -495,6 +511,9 @@ def main():
             manage,
         ]
         if arg.isdigit():
+            if sys.stdin.isatty() and arg != "8":
+                page(jobs[int(arg)])
+                raise SystemExit(10)
             jobs[int(arg)]()
         elif arg == "nodes":
             nodes("".join("vh"[int(v)] for v in sys.argv[2:]))
@@ -506,7 +525,9 @@ def main():
         elif arg == "status":
             status()
         elif arg == "uninstall":
-            uninstall()
+            page(uninstall)
+    except Back:
+        raise SystemExit(10)
     except subprocess.CalledProcessError as e:
         print("命令执行失败", e.cmd[0], e.returncode)
         raise SystemExit(1)

@@ -33,8 +33,88 @@ def ok(*args):
     return call(*args, capture=True, check=False).returncode == 0
 
 
+class Back(Exception):
+    pass
+
+
+class LeaveMenu(Back):
+    pass
+
+
+def prompt(label, secret=False):
+    if not sys.stdin.isatty():
+        if secret:
+            import getpass
+            return getpass.getpass(label)
+        return input(label)
+    import termios, tty, unicodedata
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    chars = []
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        print(label, end="", flush=True)
+        while True:
+            ch = sys.stdin.read(1)
+            if ch in ("", "\x04"):
+                raise EOFError
+            if ch in ("\r", "\n"):
+                return "".join(chars)
+            if ch in ("\b", "\x7f"):
+                if not chars:
+                    raise Back
+                old = chars.pop()
+                if not secret:
+                    width = 2 if unicodedata.east_asian_width(old) in ("W", "F") else 1
+                    print("\b \b" * width, end="", flush=True)
+            elif ch.isprintable():
+                chars.append(ch)
+                if not secret:
+                    print(ch, end="", flush=True)
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+        print()
+
+
 def ask(title, default=""):
-    return input(f"{title} [{default}] > ").strip() or str(default)
+    return prompt(f"{title} [{default}] > ").strip() or str(default)
+
+
+def fields(*steps):
+    """Collect values without replaying side effects when going back."""
+    answers = {}
+    index = 0
+    while index < len(steps):
+        label, default, validate = steps[index]
+        try:
+            value = ask(label, answers.get(index, default))
+            validate(value)
+            answers[index] = value
+            index += 1
+        except Back:
+            if not index:
+                raise
+            index -= 1
+        except ValueError as exc:
+            print(exc)
+    return list(answers.values())
+
+
+def page(action):
+    """Only re-enter menu screens. Never replay a submitted operation."""
+    while True:
+        try:
+            action()
+        except LeaveMenu:
+            return
+        except Back:
+            continue
+        if not sys.stdin.isatty():
+            return
+        try:
+            prompt("回车继续本菜单，退格返回上一级 ")
+        except Back:
+            return
 
 
 def yes(title):
@@ -48,9 +128,16 @@ def confirm(title):
 def menu(*items):
     for i, t in enumerate(items, 1):
         print(f"{i:2}. {t}")
-    v = ask("编号，0 返回", 0)
-    require(v.isdigit() and 0 <= int(v) <= len(items), "编号无效")
-    return int(v)
+    while True:
+        try:
+            v = ask("编号 + 回车，退格或 0 返回", 0)
+        except Back:
+            raise LeaveMenu from None
+        if v == "0" and sys.stdin.isatty():
+            raise LeaveMenu
+        if v.isdecimal() and len(v) <= 2 and 0 <= int(v) <= len(items):
+            return int(v)
+        print("编号无效")
 
 
 def write(p, data, mode=0o600, group="root"):

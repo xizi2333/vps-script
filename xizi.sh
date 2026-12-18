@@ -4,7 +4,7 @@ cd "$(dirname "$(readlink -f "$0")")" || exit
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 choose(){
-  local mode=$1 title=$2 key seq i pos=0 n item
+  local mode=$1 title=$2 key seq i pos=0 n item digits=''
   shift 2
   local -a options=("$@") marks=()
   n=$#
@@ -18,18 +18,25 @@ choose(){
       if ((i==pos)); then printf ' >'; else printf '  '; fi
       printf ' %2d  %s\n' "$((i+1))" "$item"
     done
-    echo '  0 返回 / 退出    ↑↓ 移动   回车确认'
+    echo '  编号 + 回车   ↑↓ 移动   空输入退格或 0 回车返回'
     [[ $mode == multi ]] && echo '  空格或编号切换    A 全选   N 清空   S 继续'
-    printf '  选择 > '
+    printf '  选择 > %s' "$digits"
     if [[ -t 0 && ${TERM:-dumb} != dumb ]]; then
-      IFS= read -rsn1 key || return 1
+      while :; do
+        IFS= read -rsn1 key || return 1
+        case $key in
+          [0-9]) if (( ${#digits}<2 )); then digits+=$key; printf '%s' "$key"; fi;;
+          $'\177'|$'\b')
+            [[ -n $digits ]] || return 1
+            digits=${digits%?}; printf '\b \b';;
+          '') key=$digits; digits=''; break;;
+          *) digits=''; break;;
+        esac
+      done
       if [[ $key == $'\e' ]]; then
         IFS= read -rsn2 -t .25 seq || continue
         case $seq in '[A') pos=$(((pos+n-1)%n));; '[B') pos=$(((pos+1)%n));; esac
         continue
-      fi
-      if [[ $key == 1 && $n -ge 10 ]]; then
-        IFS= read -rsn1 -t .7 seq && key+=$seq
       fi
     else IFS= read -r key || return 1; fi
     echo
@@ -45,7 +52,7 @@ choose(){
       a|A|n|N) if [[ $mode == multi ]]; then
         for ((i=0;i<n;i++)); do if [[ ${key,,} == a ]]; then marks[i]=✓; else marks[i]=' '; fi; done
       fi; continue;;
-      ' ') ;;
+      ' ') [[ $mode == multi ]] || continue;;
       *) continue;;
     esac
     if [[ $mode != multi ]]; then RESULT=$pos; return 0; fi
@@ -58,9 +65,11 @@ version) cat VERSION; exit;;
 help|-h|--help) echo 'xizi [status|check|version|help|update|uninstall]'; exit;;
 esac
 [[ $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 12/13 使用 root 运行'; exit 1; }
-exec 9>/run/xizi.lock
-flock -n 9 || { echo '已有管理操作'; exit 1; }
 py(){ python3 -I -c 'import sys;sys.path.insert(0,".");import manager;manager.main()' "$@"; }
+exec 9>/run/xizi.lock
+if [[ ${1:-} != status && ${1:-} != check ]]; then
+  flock -n 9 || { echo '已有管理操作'; exit 1; }
+fi
 case ${1:-} in
 update) bash install.sh "$(cat repo)" update; exit;;
 status|check|uninstall) py "$1"; exit;;
@@ -85,5 +94,7 @@ while :; do
       else py 6; fi;;
     *) py "$RESULT";;
   esac
-  read -rp '回车返回菜单 ' || break
+  rc=$?
+  [[ -f ./manager.py ]] || break
+  if [[ $rc != 10 ]]; then read -rp '回车返回菜单 ' || break; fi
 done

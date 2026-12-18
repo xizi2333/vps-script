@@ -193,13 +193,16 @@ def firewall():
     if i == 9:
         call("ufw", "show", "added")
     if i in (2, 3, 7):
-        ports = ranges(ask("端口 示例 8080，8080,8443，9000-9010，80,443,9000-9010"))
-        proto = ask("tcp / udp / both", "tcp").lower()
-        require(proto in ("tcp", "udp", "both"), "协议错误")
-        src = ask("来源 IP 或 CIDR", "any")
+        raw, proto, src, comment = fields(
+            ("端口 示例 8080，8080,8443，9000-9010，80,443,9000-9010", "", ranges),
+            ("tcp / udp / both", "tcp", lambda v: require(v.lower() in ("tcp", "udp", "both"), "协议错误")),
+            ("来源 IP 或 CIDR", "any", lambda v: v == "any" or ipaddress.ip_network(v, strict=False)),
+            ("备注，留空可清除", "", str),
+        )
+        ports = ranges(raw)
+        proto = proto.lower()
         if src != "any":
             src = str(ipaddress.ip_network(src, strict=False))
-        comment = ask("备注，留空可清除")
         require(
             not comment.startswith("xizi-")
             and len(comment) < 100
