@@ -12,7 +12,18 @@ fi
 base=/usr/local/lib/xizi
 bin=/usr/local/bin/xizi
 [[ $repo == local || $repo =~ ^[a-zA-Z0-9_-]+/vps-script$ ]] || { echo '请传入 GitHub用户名/vps-script'; exit 1; }
-if [[ -e $bin || -L $bin || -e $base ]]; then
+exec 8>/run/xizi-install.lock
+flock -n 8 || exit 1
+if [[ ${2:-} == --from-local ]]; then
+  exec 9>/run/xizi.lock
+  flock -n 9 || { echo '请退出 xizi 后再迁移'; exit 1; }
+  [[ ! -L $base ]] || exit 1
+  current=$(readlink "$base/current" || true)
+  [[ $repo != local && $(readlink "$bin") == "$base/current/xizi.sh" &&
+     $current =~ ^/usr/local/lib/xizi/build\.[a-zA-Z0-9]{8}$ && ! -L $current &&
+     -f $current/xizi.sh && $(cat "$current/repo") == local && $(cat "$current/rev") == local ]] ||
+    { echo '仅支持从标准本地安装迁移到 GitHub'; exit 1; }
+elif [[ -e $bin || -L $bin || -e $base || -L $base ]]; then
   [[ $(readlink "$bin") == "$base/current/xizi.sh" && $(cat "$base/current/repo") == "$repo" ]] || { echo '已有其他安装，停止'; exit 1; }
 fi
 if ! command -v python3 >/dev/null || ! command -v curl >/dev/null || ! command -v ss >/dev/null; then
@@ -20,8 +31,6 @@ if ! command -v python3 >/dev/null || ! command -v curl >/dev/null || ! command 
   apt-get install -y python3 curl ca-certificates iproute2
 fi
 mkdir -p "$base" /usr/local/bin
-exec 8>/run/xizi-install.lock
-flock -n 8 || exit 1
 get(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 12 --max-time 120 "$@"; }
 if [[ $repo == local ]]; then
   rev=local
@@ -56,4 +65,5 @@ if [[ $old == "$base"/build.???????? ]]; then
 fi
 echo "xizi $(cat "$dir/VERSION") 安装完成"
 exec 8>&-
+if [[ ${2:-} == --from-local ]]; then echo "已切换至 $repo，后续使用 xizi update"; exit 0; fi
 if [[ ${2:-} != update ]]; then exec "$bin"; fi
