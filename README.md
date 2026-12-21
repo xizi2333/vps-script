@@ -120,3 +120,9 @@ bash install.sh --local
 - [系统、SSH 与防火墙](docs/主机管理.md) · [网站、证书与节点](docs/服务管理.md) · [监控与 Windows 启动器](docs/监控.md)
 - [维护与故障排查](docs/维护.md) · [集中验收清单](docs/集中验收.md) · [开发交接](AGENTS.md) · [变更记录](CHANGELOG.md)
 - 项目代码采用 [MIT 许可证](LICENSE)。运行时下载的第三方软件遵循各自的许可条款。
+
+## MTU 与 MSS 诊断
+
+菜单 3 → 3 查看接口 MTU（单个 IP 包的大小上限）、TCP 的发送 MSS（每段数据长度）、接收样本 rcvmss、本机通告 advmss 和内核估计的路径 MTU（pmtu）。相同参数合并计数。MSS 不适用于 Hysteria2 的 UDP 流量。tcp_mtu_probing 的 0、1、2 分别表示禁用 TCP 分组层探测、检测到黑洞后启用、始终启用。
+
+菜单 3 → 4 输入目标 IP 或域名。若缺少工具，可按需运行 `apt install iputils-tracepath`。查看抵达目标后的 pmtu，单位为字节。UDP 探测从 VPS 出发，不能代表家宽到 VPS 的反向路径。无响应可能由过滤造成，不能据此推断 MTU 过大。两项诊断均不修改网络设置。

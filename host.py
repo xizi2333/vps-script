@@ -93,11 +93,47 @@ def updates():
         P("/etc/apt/apt.conf.d/52xizi").unlink(missing_ok=True)
 
 
+def mtu_info():
+    call("ip", "-o", "link", "show")
+    call("sysctl", "net.ipv4.tcp_mtu_probing")
+    print("已建立 TCP 连接的协商与路径参数（隐藏对端地址）")
+    samples = {}
+    for line in out("ss", "-tniH", "state", "established").splitlines():
+        values = re.findall(r"\b(?:pmtu|mss|advmss|rcvmss):[0-9]+", line)
+        if values:
+            key = " ".join(values)
+            samples[key] = samples.get(key, 0) + 1
+    for key, count in samples.items():
+        print(count, "条", key)
+    if not samples:
+        print("暂无可用 TCP 样本")
+
+
+def path_mtu():
+    require(shutil.which("tracepath"), "未安装 tracepath，可执行 apt install iputils-tracepath 后重试")
+    target = ask("目标 IP 或英文域名")
+    try:
+        target = str(ipaddress.ip_address(target))
+    except ValueError:
+        require(len(target) <= 253 and "." in target and all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in target.split(".")
+        ), "无效的目标地址")
+    print("从 VPS 发起 UDP 探测，最多 35 秒。未抵达目标时只能参考已探测部分。", flush=True)
+    result = call("timeout", "-k", "2", "35", "tracepath", "-n", "-m", "24", target, check=False)
+    if result.returncode:
+        print("探测超时或失败，无法确认完整路径 MTU")
+
+
 def bbr(auto=False):
     keys = ["net.core.default_qdisc", "net.ipv4.tcp_congestion_control"]
     old = [out("sysctl", "-n", k) for k in keys]
     print(*old)
-    i = 1 if auto else menu("启用 BBR + fq", "恢复原值")
+    i = 1 if auto else menu("启用 BBR + fq", "恢复原值", "查看 MTU 与 TCP MSS", "检测路径 MTU")
+    if i == 3:
+        return mtu_info()
+    if i == 4:
+        return path_mtu()
     if not i:
         return
     p = P("/etc/sysctl.d/99-xizi.conf")
