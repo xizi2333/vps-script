@@ -26,6 +26,49 @@ class Maintenance(unittest.TestCase):
         for name in ("call", "save", "confirm", "prune"):
             self.stack.enter_context(patch.object(m, name))
 
+    def test_mtg_lifecycle(self):
+        for name, value in dict(MTG=self.base / "mtg.toml", MTG_UNIT=m.UNIT / "mtg.service").items():
+            self.stack.enter_context(patch.object(m, name, value))
+        for name in ("rule", "account", "release", "active", "mtg_listens"):
+            self.stack.enter_context(patch.object(m, name, return_value=True))
+        self.stack.enter_context(patch.object(m, "ok", return_value=False))
+        self.stack.enter_context(patch.object(m.shutil, "which", return_value=None))
+        self.stack.enter_context(patch.object(core.os, "chown"))
+        self.stack.enter_context(patch.object(core.shutil, "chown"))
+
+        def install(*args):
+            path = m.BIN / "mtg"
+            path.write_text("binary")
+            m.S.update(mtgHash=m.digest(path), mtgVersion="v2.3.0")
+
+        self.stack.enter_context(patch.object(m, "binary", side_effect=install))
+        unit = self.stack.enter_context(patch.object(m, "service"))
+        unit.side_effect = lambda *args: m.MTG_UNIT.write_text("# xizi\n")
+        args = ("192.0.2.1", 9443, "example.org")
+        m.mtg_apply(*args, True)
+        secret = m.mtg_secret()
+        self.assertEqual(bytes.fromhex(secret)[17:], b"example.org")
+        self.assertNotIn(secret, str(m.S))
+        self.assertEqual(m.MTG.stat().st_mode & 0o777, 0o640)
+        with patch("builtins.print") as show:
+            m.mtg_link()
+            self.assertIn("tg://proxy?server=192.0.2.1&port=9443&secret=", str(show.call_args_list))
+        with patch.object(m, "mtg_listens", return_value=False), patch.object(m.time, "sleep"):
+            with self.assertRaises(ValueError):
+                m.mtg_apply(*args, True)
+        self.assertEqual(secret, m.mtg_secret())
+        m.mtg_apply(args[0], 9444, args[2], False)
+        self.assertEqual(secret, m.mtg_secret())
+        m.mtg_apply(*args, True)
+        self.assertNotEqual(secret, m.mtg_secret())
+        m.remove("mtg")
+        self.assertFalse(m.MTG.exists())
+        self.assertNotIn("mtg", m.S)
+        m.MTG.write_text("external")
+        with self.assertRaises(ValueError):
+            m.mtg_apply(*args, True)
+        self.assertEqual(m.MTG.read_text(), "external")
+
     def test_switch_twice(self):
         for name in ("current", "previous"):
             d = self.base / ("build." + name)

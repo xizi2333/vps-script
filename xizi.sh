@@ -81,12 +81,12 @@ status|check|uninstall) py "$1"; exit;;
 '') ;;
 *) exit 2;;
 esac
-menus=(系统信息与资源 系统更新 网络与BBR SSH安全 UFW防火墙 网站与证书 Xray节点 Beszel监控 综合健康检查 日志与磁盘 软件更新中心 脚本与卸载 新服务器引导部署)
+menus=(系统信息与资源 系统更新 网络与诊断 SSH安全 UFW防火墙 网站与证书 Xray节点 Telegram代理 Beszel监控 综合健康检查 日志与磁盘 软件更新中心 脚本与卸载 新服务器引导部署)
 while :; do
   title=$(py status) || exit 1
   choose one "$title" "${menus[@]}" || break
   case $RESULT in
-    12)
+    13)
       if py resume; then py run
       else
         choose multi 引导部署 +系统更新 +Swap +BBR +防火墙 +安全更新 +网站证书 +Xray +Beszel +日志 SSH密钥 || continue

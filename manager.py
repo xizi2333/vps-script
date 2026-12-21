@@ -64,7 +64,7 @@ def monitor():
     save()
     key = ask("粘贴面板公钥，0 稍后配置")
     if key == "0":
-        print("已暂停配对，稍后从菜单 8 → 1 继续")
+        print("已暂停配对，稍后从菜单 9 → 1 继续")
         return False
     require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [\w.@-]+)?", key), "需要面板 ed25519 公钥")
     call("ssh-keygen", "-lf", "-", data=key + "\n")
@@ -111,12 +111,149 @@ def beszel():
         remove("beszel")
 
 
+MTG = P("/etc/xizi-mtg.toml")
+MTG_UNIT = UNIT / "mtg.service"
+
+
+def mtg_owned():
+    cfg = S.get("mtg")
+    require(cfg, "未安装 mtg")
+    for path, fingerprint in [(MTG, cfg["config"]), (MTG_UNIT, cfg["unit"]), (BIN / "mtg", S["mtgHash"])]:
+        require(not path.is_symlink() and path.is_file() and digest(path) == fingerprint,
+                f"{path} 已改变，停止操作")
+
+
+def mtg_listens(port_number):
+    pid = out("systemctl", "show", "-p", "MainPID", "--value", "mtg")
+    return pid.isdecimal() and pid != "0" and f"pid={pid}," in out(
+        "ss", "-Hlnpt", "sport", "=", f":{port_number}"
+    )
+
+
+def mtg_ready(listen):
+    # DNS and public address checks can delay the first bind.
+    for _ in range(40):
+        if mtg_listens(listen):
+            return
+        time.sleep(.5)
+    raise ValueError("mtg 未按预期监听，请检查服务日志")
+
+
+def mtg_address(value):
+    if re.fullmatch(r"[0-9.]+", value):
+        return str(ipaddress.IPv4Address(value))
+    return domain(value)
+
+
+def mtg_hostname(value):
+    hostname = domain(value)
+    require(not re.fullmatch(r"[0-9.]+", hostname), "TLS 域名不能使用 IP 地址")
+    return hostname
+
+
+def mtg_secret():
+    import tomllib
+    return tomllib.loads(MTG.read_text())["secret"]
+
+
+def mtg_link():
+    mtg_owned()
+    cfg = S["mtg"]
+    query = urllib.parse.urlencode(dict(server=cfg["server"], port=cfg["port"], secret=mtg_secret()))
+    print("链接含密钥，请勿分享或截图。")
+    print("tg://proxy?" + query)
+    print("https://t.me/proxy?" + query)
+
+
+def mtg_apply(server, listen, hostname, rotate):
+    old = S.get("mtg")
+    if old:
+        mtg_owned()
+    else:
+        for path in [MTG, MTG_UNIT, BIN / "mtg"]:
+            require(not path.exists() and not path.is_symlink(), f"{path} 已存在")
+        require(not ok("systemctl", "cat", "mtg") and not shutil.which("mtg"), "已有其他 mtg 安装")
+    secret = mtg_secret() if old and not rotate else "ee" + secrets.token_hex(16) + hostname.encode().hex()
+    config = f'secret = "{secret}"\nbind-to = "0.0.0.0:{listen}"\n'
+    backup = snapshot(MTG)
+    was_active = bool(old and active("mtg"))
+    if not old:
+        meta = release("9seconds/mtg")
+        account("mtg")
+        binary("mtg", meta)
+    try:
+        write(MTG, config, 0o640, "mtg")
+        if old:
+            call("systemctl", "restart", "mtg")
+        else:
+            service("mtg", "mtg", f"{BIN / 'mtg'} run {MTG}",
+                    "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE")
+        mtg_ready(listen)
+        if not old or old["port"] != listen:
+            rule("mtg", listen)
+        S["mtg"] = dict(server=server, hostname=hostname, port=listen, config=digest(MTG), unit=digest(MTG_UNIT))
+        save()
+    except BaseException:
+        if old:
+            S["mtg"] = old
+            restore(MTG, backup)
+            call("systemctl", "restart" if was_active else "stop", "mtg")
+        else:
+            S.pop("mtg", None)
+            if MTG_UNIT.exists():
+                dropunit("mtg")
+            MTG.unlink(missing_ok=True)
+            if "mtgHash" in S and digest(BIN / "mtg") == S["mtgHash"]:
+                (BIN / "mtg").unlink()
+                S.pop("mtgHash")
+                S.pop("mtgVersion")
+        save()
+        raise
+    print(f"mtg 已监听 TCP {listen}，请核对云防火墙。选择「查看导入链接」连接。")
+    prune("mtg", {(listen, "tcp")})
+
+
+def telegram():
+    cfg = S.get("mtg")
+    if not cfg:
+        if not menu("安装 Telegram 代理（mtg）"):
+            return
+        print("连接地址用 VPS 公网 IPv4 或直连域名。TLS 域名用自己的可访问 HTTPS 网站，不含协议或路径。")
+        server, hostname = fields(
+            ("连接地址", S.get("domain", ""), mtg_address),
+            ("TLS 域名", S.get("domain", ""), mtg_hostname),
+        )
+        listen = chooseport("独立 TCP 端口（保留 80、443）", 9443, exclude=(80, 443))
+        confirm(f"安装 mtg，监听 TCP {listen}")
+        mtg_apply(mtg_address(server), listen, mtg_hostname(hostname), True)
+        return
+    print("mtg", S["mtgVersion"], "TCP", cfg["port"], "运行中" if active("mtg") else "已停止")
+    i = menu("查看导入链接", "修改连接地址或端口", "更换密钥或 TLS 域名", "服务控制与日志", "卸载 mtg")
+    if i == 1:
+        mtg_link()
+    elif i == 2:
+        server = mtg_address(ask("连接地址", cfg["server"]))
+        listen = chooseport("独立 TCP 端口", cfg["port"], old=cfg["port"], exclude=(80, 443))
+        confirm("应用更改并重启 mtg，需重新导入链接")
+        mtg_apply(server, listen, cfg["hostname"], False)
+    elif i == 3:
+        hostname = mtg_hostname(ask("TLS 域名", cfg["hostname"]))
+        confirm("重新生成密钥并重启 mtg，旧链接失效")
+        mtg_apply(cfg["server"], cfg["port"], hostname, True)
+    elif i == 4:
+        page(lambda: service_action("mtg"))
+    elif i == 5:
+        remove("mtg")
+
+
 def updatebin(kind):
-    names = [n for n in (["xray"] if kind == "xray" else ["beszel", "beszel-agent"]) if n + "Hash" in S]
+    names = [n for n in ([kind] if kind in ("xray", "mtg") else ["beszel", "beszel-agent"]) if n + "Hash" in S]
     require(names, "组件未安装")
-    meta = release("XTLS/Xray-core" if kind == "xray" else "henrygd/beszel", ask("latest 或指定标签", "latest"))
+    meta = release({"xray": "XTLS/Xray-core", "mtg": "9seconds/mtg", "beszel": "henrygd/beszel"}[kind], ask("latest 或指定标签", "latest"))
     print([(n, S[n + "Version"]) for n in names], "→", meta["tag_name"])
     confirm("更新或修复程序，短暂停止相关服务")
+    if kind == "mtg":
+        mtg_owned()
     old = S.copy()
     changed = []
     try:
@@ -140,6 +277,8 @@ def updatebin(kind):
             call("systemctl", "restart", n)
             time.sleep(2)
             require(active(n), "启动失败")
+            if n == "mtg":
+                mtg_ready(S["mtg"]["port"])
     except BaseException:
         for n in changed:
             restore(BIN / n, BACK / (BIN / n).relative_to("/"))
@@ -147,13 +286,15 @@ def updatebin(kind):
         save()
         for n in set(changed) | ({"beszel"} if "beszel" in names and not active("beszel") else set()):
             call("systemctl", "restart", n, check=False)
-        print("已尝试恢复程序。若数据库版本不兼容，停服后从 beszel.tar.gz 恢复数据")
+        print("已尝试恢复程序。")
+        if "beszel" in names:
+            print("若数据库版本不兼容，停服后从 beszel.tar.gz 恢复数据")
         raise
 
 
 def center():
     print("xizi", P("VERSION").read_text().strip(), {k: v for k, v in S.items() if k.endswith("Version")})
-    i = menu("更新 xizi", "更新或修复 Xray", "更新或修复 Beszel", "更新 acme.sh", "更新系统", "查询最新版本")
+    i = menu("更新 xizi", "更新或修复 Xray", "更新或修复 Beszel", "更新 acme.sh", "更新系统", "查询最新版本", "更新或修复 mtg")
     if i == 1:
         call("bash", "install.sh", P("repo").read_text().strip(), "update")
     if i in (2, 3):
@@ -163,8 +304,10 @@ def center():
     if i == 5:
         upgrade()
     if i == 6:
-        for r in ["XTLS/Xray-core", "henrygd/beszel", "acmesh-official/acme.sh"]:
+        for r in ["XTLS/Xray-core", "henrygd/beszel", "acmesh-official/acme.sh", "9seconds/mtg"]:
             print(r, release(r)["tag_name"])
+    if i == 7:
+        updatebin("mtg")
 
 
 def dropunit(n):
@@ -205,13 +348,17 @@ def remove(kind):
         prune("http")
         prune("https")
         return
-    names = ["xray"] if kind == "xray" else ["beszel-agent", "beszel"]
+    names = [kind] if kind in ("xray", "mtg") else ["beszel-agent", "beszel"]
     names = [n for n in names if n + "Hash" in S]
     require(names, "没有托管的组件")
     for n in names:
         unit = UNIT / (n + ".service")
         require(not unit.is_symlink() and (not unit.exists() or unit.read_text().startswith("# xizi\n")), "服务归属不符")
         require(digest(BIN / n) == S[n + "Hash"], "程序被更改，停止")
+    if kind == "mtg":
+        mtg_owned()
+        snapshot(MTG)
+        prune("mtg")
     if kind == "xray" and S.get("nodes"):
         require(S.get("xrhash") == digest(XR), "Xray 配置已被修改")
         require(not S.get("hook") or digest(HOOK) == S["hook"], "钩子已被修改")
@@ -227,6 +374,11 @@ def remove(kind):
         S.pop(n + "Hash")
         S.pop(n + "Version")
         save()
+    if kind == "mtg":
+        MTG.unlink()
+        S.pop("mtg")
+        save()
+        return
     if kind == "xray":
         hop({})
         if S.get("nodes"):
@@ -258,6 +410,8 @@ def uninstall():
         if sys.stdin.isatty():
             raise Back
     if i == 3:
+        if "mtgHash" in S:
+            remove("mtg")
         if "xrayHash" in S:
             remove("xray")
         if "mode" in S:
@@ -287,9 +441,9 @@ def uninstall():
 
 
 def remove_menu():
-    n = menu("Xray", "Beszel", "网站配置及续期定时器")
+    n = menu("Xray", "Beszel", "网站配置及续期定时器", "Telegram 代理")
     if n:
-        remove(["", "xray", "beszel", "website"][n])
+        remove(["", "xray", "beszel", "website", "mtg"][n])
 
 
 def status():
@@ -327,7 +481,7 @@ def status():
         round(100 * disk.used / disk.total, 1),
         "%",
     )
-    print(" ".join(n + (" ●" if active(n) else " ○") for n in ["nginx", "xray", "beszel", "beszel-agent"]))
+    print(" ".join(n + (" ●" if active(n) else " ○") for n in ["nginx", "xray", "beszel", "beszel-agent", "mtg"]))
     if S.get("domain"):
         stamp = (
             out("openssl", "x509", "-in", CERT / "fullchain.pem", "-enddate", "-noout").split("=", 1)[1]
@@ -362,11 +516,14 @@ def checks(export=False):
     )
     if shutil.which("ufw"):
         test("UFW", "Status: active" in out("ufw", "status"))
-    for name in ["xray", "beszel", "beszel-agent"]:
+    for name in ["xray", "beszel", "beszel-agent", "mtg"]:
         if name + "Hash" in S:
             test(name, active(name) and ok("systemctl", "is-enabled", name))
         else:
             rows.append("未托管 " + name)
+    if S.get("mtg"):
+        test("mtg 监听", mtg_listens(S["mtg"]["port"]))
+        test("mtg 配置", MTG.is_file() and digest(MTG) == S["mtg"]["config"])
     if S.get("hub"):
         test(
             "面板健康",
@@ -383,7 +540,7 @@ def checks(export=False):
         if "beszel-agentHash" in S:
             test("本地 Socket", P("/run/beszel/beszel.sock").is_socket())
         else:
-            rows.append("未完成 Agent 配对（菜单 8 → 1）")
+            rows.append("未完成 Agent 配对（菜单 9 → 1）")
     if S.get("nodes"):
         test("Xray 配置", ok("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", XR))
     if S.get("hook"):
@@ -421,7 +578,7 @@ def checks(export=False):
 
 
 def control():
-    names = [n for n in ["xray", "beszel", "beszel-agent"] if n + "Hash" in S]
+    names = [n for n in ["xray", "beszel", "beszel-agent", "mtg"] if n + "Hash" in S]
     if S.get("domain"):
         names.append("nginx")
     i = menu(*names)
@@ -561,6 +718,7 @@ def main():
             firewall,
             website,
             xmenu,
+            telegram,
             beszel,
             lambda: checks(True),
             logs,
@@ -568,7 +726,7 @@ def main():
             manage,
         ]
         if arg.isdigit():
-            if sys.stdin.isatty() and arg != "8":
+            if sys.stdin.isatty() and arg != "9":
                 page(jobs[int(arg)])
                 raise SystemExit(10)
             jobs[int(arg)]()

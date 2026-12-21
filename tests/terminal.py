@@ -4,7 +4,7 @@ import os, pty, select, subprocess, time
 master, slave = pty.openpty()
 proc = subprocess.Popen(["bash", "-c", """export TERM=xterm
 source ./xizi.sh
-choose one Main {1..13} || exit 2
+choose one Main {1..14} || exit 2
 echo result=$RESULT
 python3 -B -c 'from manager import page, manage, S; S["xrayHash"]="fake"; page(manage); print("done")'
 choose one Main a b && exit 3

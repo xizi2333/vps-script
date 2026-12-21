@@ -295,6 +295,10 @@ def binary(name, meta, backed_up=False):
     target = BIN / name
     require(not target.exists() or S.get(name + "Hash") == digest(target), f"{name} 非托管或已更改")
     asset = "Xray-linux-64.zip" if name == "xray" else name + "_linux_amd64.tar.gz"
+    if name == "mtg":
+        version = meta["tag_name"].removeprefix("v")
+        require(re.fullmatch(r"2\.\d+\.\d+", version), "仅支持 mtg 2.x 稳定版")
+        asset = f"mtg-{version}-linux-amd64.tar.gz"
     a = next((i for i in meta["assets"] if i["name"] == asset), None)
     require(a, "找不到 amd64 资产")
     with tempfile.TemporaryDirectory() as d:
