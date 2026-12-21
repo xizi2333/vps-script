@@ -246,10 +246,33 @@ def telegram():
         remove("mtg")
 
 
+UPSTREAM = {"xray": "XTLS/Xray-core", "beszel": "henrygd/beszel", "mtg": "9seconds/mtg",
+            "acme.sh": "acmesh-official/acme.sh"}
+
+
+def service_versions():
+    for kind, repo in UPSTREAM.items():
+        names = ["beszel", "beszel-agent"] if kind == "beszel" else [kind]
+        try:
+            latest = release(repo)["tag_name"]
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            latest = None
+        for name in names:
+            local = S.get(name + "Version", "未托管")
+            if name == "acme.sh" and S.get("web") and ACME.is_file():
+                result = call(ACME, "--version", check=False, capture=True)
+                match = re.search(r"(?m)^v?\d+\.\d+\.\d+$", result.stdout)
+                local = match[0] if match else "未知"
+            print(f"{name}   本机 {local}   上游 {latest or '查询失败'}")
+    if S.get("web"):
+        print("Nginx 使用本机 APT 索引，Candidate 为候选版本")
+        call("apt-cache", "policy", "nginx", check=False)
+
+
 def updatebin(kind):
     names = [n for n in ([kind] if kind in ("xray", "mtg") else ["beszel", "beszel-agent"]) if n + "Hash" in S]
     require(names, "组件未安装")
-    meta = release({"xray": "XTLS/Xray-core", "mtg": "9seconds/mtg", "beszel": "henrygd/beszel"}[kind], ask("latest 或指定标签", "latest"))
+    meta = release(UPSTREAM[kind], ask("latest 或指定标签", "latest"))
     print([(n, S[n + "Version"]) for n in names], "→", meta["tag_name"])
     confirm("更新或修复程序，短暂停止相关服务")
     if kind == "mtg":
@@ -293,21 +316,34 @@ def updatebin(kind):
 
 
 def center():
-    print("xizi", P("VERSION").read_text().strip(), {k: v for k, v in S.items() if k.endswith("Version")})
-    i = menu("更新 xizi", "更新或修复 Xray", "更新或修复 Beszel", "更新 acme.sh", "更新系统", "查询最新版本", "更新或修复 mtg")
+    print("xizi", P("VERSION").read_text().strip())
+    for name in ("xray", "beszel", "beszel-agent", "mtg"):
+        if name + "Version" in S:
+            print(name, S[name + "Version"])
+    i = menu("更新 xizi", "更新或修复 Xray", "更新或修复 Beszel", "更新 acme.sh", "更新系统", "对比服务版本",
+             "更新或修复 mtg", "单独更新 Nginx（APT）")
     if i == 1:
         call("bash", "install.sh", P("repo").read_text().strip(), "update")
     if i in (2, 3):
         updatebin("xray" if i == 2 else "beszel")
     if i == 4:
+        require(S.get("web") and ACME.is_file(), "没有托管的 acme.sh")
+        confirm("更新 acme.sh 程序")
         call(ACME, "--upgrade")
     if i == 5:
         upgrade()
     if i == 6:
-        for r in ["XTLS/Xray-core", "henrygd/beszel", "acmesh-official/acme.sh", "9seconds/mtg"]:
-            print(r, release(r)["tag_name"])
+        service_versions()
     if i == 7:
         updatebin("mtg")
+    if i == 8:
+        require(S.get("web") and active("nginx"), "没有运行中的托管 Nginx")
+        call("nginx", "-t")
+        confirm("刷新 APT 索引并升级 Nginx 及必要依赖，网站可能短暂中断")
+        call("apt-get", "update")
+        call("apt-get", "install", "--only-upgrade", "--no-remove", "nginx")
+        call("nginx", "-t")
+        require(active("nginx"), "更新后 Nginx 未运行")
 
 
 def dropunit(n):

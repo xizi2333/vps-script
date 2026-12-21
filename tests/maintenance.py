@@ -79,6 +79,21 @@ class Maintenance(unittest.TestCase):
             m.rollback_manager(self.base)
             self.assertEqual((self.base / "current").resolve().name, "build." + target)
 
+    def test_versions_and_nginx(self):
+        m.S.update(mtgVersion="v2.2.8", **{"beszel-agentVersion": "v0.1.0"})
+        with patch.object(m, "release", side_effect=[OSError(), {"tag_name": "v0.2.0"},
+                                                     {"tag_name": "v2.3.0"}, {"tag_name": "3.1.8"}]), patch("builtins.print") as show:
+            m.service_versions()
+            for text in ("查询失败", "v0.1.0", "v0.2.0", "v2.2.8", "v2.3.0"):
+                self.assertIn(text, str(show.call_args_list))
+        with patch.object(m, "menu", return_value=8), patch.object(m, "active", return_value=True):
+            with self.assertRaises(ValueError):
+                m.center()
+            m.call.assert_not_called()
+            m.S["web"] = True
+            m.center()
+            m.call.assert_any_call("apt-get", "install", "--only-upgrade", "--no-remove", "nginx")
+
     def test_incomplete_update(self):
         exe = m.BIN / "xray"
         exe.write_bytes(b"old")
