@@ -120,7 +120,7 @@ def path_mtu():
             for label in target.split(".")
         ), "无效的目标地址")
     print("从 VPS 发起 UDP 探测，最多 35 秒。未抵达目标时只能参考已探测部分。", flush=True)
-    result = call("timeout", "-k", "2", "35", "tracepath", "-n", "-m", "24", target, check=False)
+    result = call("timeout", "-k", "2", "35", "stdbuf", "-oL", "tracepath", "-n", "-m", "24", target, check=False)
     if result.returncode:
         print("探测超时或失败，无法确认完整路径 MTU")
 

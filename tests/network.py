@@ -14,6 +14,7 @@ with patch.object(host.shutil, "which", return_value="/usr/bin/tracepath"), patc
     for target in ["example.org", "192.0.2.1", "2001:db8::1"]:
         ask.return_value = target
         host.path_mtu()
+        assert run.call_args.args[4:7] == ("stdbuf", "-oL", "tracepath")
         assert run.call_args.args[-1] == target
     for target in ["-m.example", "a;id.org", ""]:
         ask.return_value = target
