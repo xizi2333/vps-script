@@ -139,6 +139,19 @@ def mtg_ready(listen):
     raise ValueError("mtg 未按预期监听，请检查服务日志")
 
 
+def mtg_public_ipv4():
+    try:
+        value = out("curl", "-q", "-4fsS", "--noproxy", "*", "--max-time", "5",
+                    "--max-filesize", "64", "https://checkip.amazonaws.com/")
+        address = ipaddress.IPv4Address(value)
+        if address.is_global and not address.is_multicast and not address.is_reserved:
+            return str(address)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        pass
+    print("未获取到公网 IPv4，请手动输入 IP 或域名。")
+    return ""
+
+
 def mtg_address(value):
     if re.fullmatch(r"[0-9.]+", value):
         return str(ipaddress.IPv4Address(value))
@@ -218,9 +231,9 @@ def telegram():
     if not cfg:
         if not menu("安装 Telegram 代理（mtg）"):
             return
-        print("连接地址用 VPS 公网 IPv4 或直连域名。TLS 域名用自己的可访问 HTTPS 网站，不含协议或路径。")
+        print("默认使用检测到的出口 IPv4，请核对入站地址，可改填 IP 或直连域名。TLS 域名用自己的可访问 HTTPS 网站，不含协议或路径。")
         server, hostname = fields(
-            ("连接地址", S.get("domain", ""), mtg_address),
+            ("连接地址", mtg_public_ipv4(), mtg_address),
             ("TLS 域名", S.get("domain", ""), mtg_hostname),
         )
         listen = chooseport("独立 TCP 端口（保留 80、443）", 9443, exclude=(80, 443))

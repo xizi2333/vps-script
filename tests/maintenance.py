@@ -26,6 +26,25 @@ class Maintenance(unittest.TestCase):
         for name in ("call", "save", "confirm", "prune"):
             self.stack.enter_context(patch.object(m, name))
 
+    def test_mtg_defaults(self):
+        with patch.object(m, "out") as lookup:
+            for invalid in ("10.0.0.1", "224.0.0.1", "::1", "bad"):
+                lookup.return_value = invalid
+                self.assertEqual(m.mtg_public_ipv4(), "")
+            lookup.side_effect = m.subprocess.CalledProcessError(28, "curl")
+            self.assertEqual(m.mtg_public_ipv4(), "")
+        m.S["domain"] = "example.org"
+        for value in ("", "proxy.example.org", "192.0.2.1"):
+            with (
+                patch.object(m, "out", return_value="1.1.1.1"),
+                patch.object(m, "menu", return_value=1),
+                patch.object(core, "prompt", side_effect=[value, ""]),
+                patch.object(m, "chooseport", return_value=9443),
+                patch.object(m, "mtg_apply") as apply,
+            ):
+                m.telegram()
+                apply.assert_called_once_with(value or "1.1.1.1", 9443, "example.org", True)
+
     def test_mtg_lifecycle(self):
         for name, value in dict(MTG=self.base / "mtg.toml", MTG_UNIT=m.UNIT / "mtg.service").items():
             self.stack.enter_context(patch.object(m, name, value))

@@ -145,7 +145,7 @@ bash install.sh xizi2333/vps-script --from-local
 
 ## Telegram 代理
 
-菜单 8 单独安装 [mtg](https://github.com/9seconds/mtg)，无需先安装 Xray。连接地址填 VPS 公网 IPv4 或仅有 A 记录的域名。TLS 域名填自己的可用 HTTPS 站点，如 `example.org`，不带协议和端口。两者可相同。mtg 使用独立 IPv4 TCP 端口，保留 80 和 443，记得同步调整云防火墙。
+菜单 8 单独安装 [mtg](https://github.com/9seconds/mtg)，无需先安装 Xray。首次安装通过 HTTPS 向 checkip.amazonaws.com 查询出口 IPv4 作为连接地址默认值，5 秒超时。请核对 NAT 或多出口机器的入站地址。可手动输入 IPv4 或直连域名，查询失败时直接手填。TLS 域名默认使用已部署的网站域名，也可填写自己的可用 HTTPS 站点，如 `example.org`，不带协议和端口。两者可相同。mtg 使用独立 IPv4 TCP 端口，保留 80 和 443，记得同步调整云防火墙。
 
 安装后在菜单 8 查看链接。优先用 `tg://` 在本机打开，链接包含密钥，不要贴到公开聊天、截图或报告里。更换端口或密钥后重新导入。Telegram 通话需另行确认网络路径。服务以禁止登录的 mtg 用户运行，配置位于 `/etc/xizi-mtg.toml`，变更前的备份也含密钥。卸载保留系统账户和受限备份。
 
