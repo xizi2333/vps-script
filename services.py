@@ -300,6 +300,69 @@ def website():
         call("tar", "-czf", BACK / "site.tar.gz", "-C", SITE, ".")
 
 
+STRATEGIES = {"AsIs": "自动", "UseIPv4v6": "IPv4 优先", "ForceIPv4": "仅 IPv4",
+              "UseIPv6v4": "IPv6 优先", "ForceIPv6": "仅 IPv6"}
+
+
+def with_strategy(data, strategy):
+    require(strategy in STRATEGIES, "未知出站策略")
+    direct = dict(protocol="freedom")
+    data["outbounds"] = [direct]
+    if strategy != "AsIs":
+        direct["streamSettings"] = dict(sockopt=dict(domainStrategy=strategy))
+    if strategy in ("ForceIPv4", "ForceIPv6"):
+        blocked = "::/0" if strategy == "ForceIPv4" else "0.0.0.0/0"
+        data["outbounds"].append(dict(protocol="blackhole", tag="ip-denied"))
+        data["routing"] = dict(domainStrategy="AsIs", rules=[
+            dict(type="field", ip=[blocked], outboundTag="ip-denied")])
+    return data
+
+
+def strategy_menu():
+    require(S.get("nodes") and XR.is_file() and digest(XR) == S.get("xrhash"), "需要未被修改的托管 Xray")
+    current = S.get("strategy", "AsIs")
+    print("当前策略", STRATEGIES[current], "。优先仅指域名解析顺序，不保证连接失败后切换。")
+    choice = menu(*STRATEGIES.values())
+    if not choice:
+        return
+    strategy = list(STRATEGIES)[choice - 1]
+    if current == strategy:
+        return
+    if strategy.startswith("Force"):
+        require(ip_probe(int(strategy[-1])), "目标地址族 HTTPS 出口探测失败，取消强制切换")
+    confirm("应用 " + STRATEGIES[strategy] + "，运行中的 Xray 会重启，已有连接将中断")
+    data = json.loads(XR.read_text())
+    expected = with_strategy({}, current)
+    require(data.get("routing") == expected.get("routing") and data.get("outbounds") == expected["outbounds"],
+            "存在其他路由或出站配置，停止覆盖")
+    data.pop("routing", None)
+    candidate = candidate_path(XR)
+    running = active("xray")
+    old = S.copy()
+    try:
+        write(candidate, json.dumps(with_strategy(data, strategy), indent=2), 0o640, "xray")
+        call("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", candidate)
+        backup = snapshot(XR)
+        try:
+            candidate.replace(XR)
+            if running:
+                call("systemctl", "restart", "xray")
+                time.sleep(2)
+                require(active("xray"), "Xray 启动失败")
+            S.update(strategy=strategy, xrhash=digest(XR))
+            save()
+        except BaseException:
+            restore(XR, backup)
+            S.clear()
+            S.update(old)
+            if running:
+                call("systemctl", "restart", "xray")
+            raise
+    finally:
+        candidate.unlink(missing_ok=True)
+    print("已应用", STRATEGIES[strategy])
+
+
 def config(nodes, d, backend):
     ins = []
     if "v" in nodes:
@@ -344,9 +407,8 @@ def config(nodes, d, backend):
                 ),
             )
         )
-    return dict(
-        log=dict(access="none", loglevel="warning"), inbounds=ins, outbounds=[dict(protocol="freedom")]
-    )
+    return with_strategy(dict(log=dict(access="none", loglevel="warning"), inbounds=ins),
+                         S.get("strategy", "AsIs"))
 
 
 def link(k, n, d):

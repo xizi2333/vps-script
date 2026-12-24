@@ -125,11 +125,91 @@ def path_mtu():
         print("探测超时或失败，无法确认完整路径 MTU")
 
 
-def bbr(auto=False):
+IPV6_CONF = P("/etc/sysctl.d/99-xizi-ipv6.conf")
+IPV6_DIR = P("/proc/sys/net/ipv6/conf")
+
+
+def ip_probe(version):
+    for endpoint in ("api64.ipify.org", "icanhazip.com"):
+        try:
+            raw = out("curl", "-q", f"-{version}fsS", "--noproxy", "*", "--max-time", "4",
+                      "--max-filesize", "128", "https://" + endpoint)
+            ip = ipaddress.ip_address(raw)
+            if ip.version == version and ip.is_global and not ip.is_multicast:
+                return str(ip)
+        except (ValueError, subprocess.CalledProcessError, OSError):
+            continue
+    return ""
+
+
+def ipv6_flags():
+    return {p.parent.name: p.read_text().strip() for p in IPV6_DIR.glob("*/disable_ipv6")}
+
+
+def ip_info():
+    print("IPv6 接口开关（0 启用，1 关闭）", ipv6_flags() or "内核未提供")
+    for version in (4, 6):
+        flag = f"-{version}"
+        print(f"IPv{version} 全局范围地址", out("ip", flag, "-br", "addr", "show", "scope", "global") or "无")
+        print("主表默认路由", out("ip", flag, "route", "show", "default") or "无")
+        print("HTTPS 出口", ip_probe(version) or "探测失败，可能是路由、DNS 或检测站点问题")
+
+
+def set_ipv6(disable):
+    before = ipv6_flags()
+    require("all" in before and "default" in before, "内核不提供 IPv6 开关")
+    require(not IPV6_CONF.is_symlink() and (not IPV6_CONF.exists() or
+            digest(IPV6_CONF) == S.get("ipv6Hash")), "已有外部或手动修改的 IPv6 配置")
+    if disable:
+        conn = os.environ.get("SSH_CONNECTION", "").split()
+        require(not conn or (len(conn) == 4 and ":" not in conn[2]), "请通过 IPv4 SSH 登录后操作")
+        require(S.get("strategy") != "ForceIPv6", "先取消 Xray 仅 IPv6 模式")
+        require(out("ip", "-4", "route", "show", "default"), "未检测到 IPv4 默认路由")
+        require(ip_probe(4), "IPv4 出口未验证，停止关闭 IPv6")
+        confirm("将删除所有接口的 IPv6 地址和路由，可能中断连接。已确认 IPv4 备用登录可用")
+    confirm(("关闭" if disable else "开启") + "全系统 IPv6（含回环接口），重启后仍生效")
+    value = str(int(disable))
+    backup = snapshot(IPV6_CONF)
+    old = S.copy()
+    try:
+        write(IPV6_CONF, "".join(f"net.ipv6.conf.{k}.disable_ipv6 = {value}\n" for k in ("default", "all")), 0o644)
+        call("sysctl", "-p", IPV6_CONF)
+        flags = ipv6_flags()
+        require(flags and set(flags.values()) == {value}, "接口开关未全部生效")
+        S["ipv6Hash"] = digest(IPV6_CONF)
+        save()
+    except BaseException:
+        restore(IPV6_CONF, backup)
+        S.clear()
+        S.update(old)
+        for key in ["all"] + sorted(before.keys() - {"all"}):
+            path = IPV6_DIR / key / "disable_ipv6"
+            if path.exists():
+                call("sysctl", "-w", f"net/ipv6/conf/{key}/disable_ipv6={before[key]}", check=False)
+        print("已尝试恢复开关，原 IPv6 地址和路由可能需重新配置")
+        raise
+    print("IPv6 开关已更新。开启后需网络管理器和服务商提供地址及路由。")
+
+
+def ipv6_menu():
+    print("IPv6 接口开关（0 启用，1 关闭）", ipv6_flags())
+    choice = menu("开启系统 IPv6", "关闭系统 IPv6")
+    if choice:
+        set_ipv6(choice == 2)
+
+
+def bbr(auto=False, strategy_menu=None):
     keys = ["net.core.default_qdisc", "net.ipv4.tcp_congestion_control"]
     old = [out("sysctl", "-n", k) for k in keys]
     print(*old)
-    i = 1 if auto else menu("启用 BBR + fq", "恢复原值", "查看 MTU 与 TCP MSS", "检测路径 MTU")
+    i = 1 if auto else menu("启用 BBR + fq", "恢复原值", "查看 MTU 与 TCP MSS", "检测路径 MTU",
+                          "IPv4 / IPv6 网络检测", "Xray 出站策略", "系统 IPv6 开关")
+    if i == 5:
+        return ip_info()
+    if i == 6:
+        return page(strategy_menu)
+    if i == 7:
+        return page(ipv6_menu)
     if i == 3:
         return mtu_info()
     if i == 4:

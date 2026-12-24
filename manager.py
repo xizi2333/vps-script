@@ -432,6 +432,7 @@ def remove(kind):
         hop({})
         if S.get("nodes"):
             S.pop("nodes")
+            S.pop("strategy", None)
             if XR.exists() and S.get("xrhash") == digest(XR):
                 snapshot(XR)
                 XR.unlink()
@@ -591,6 +592,7 @@ def checks(export=False):
         else:
             rows.append("未完成 Agent 配对（菜单 9 → 1）")
     if S.get("nodes"):
+        rows.append("Xray 出站策略 " + STRATEGIES[S.get("strategy", "AsIs")])
         test("Xray 配置", ok("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", XR))
     if S.get("hook"):
         test("UDP NAT", "XIZI-HY2" in out("iptables", "-t", "nat", "-S"))
@@ -762,7 +764,7 @@ def main():
         jobs = [
             info,
             updates,
-            bbr,
+            lambda: bbr(strategy_menu=strategy_menu),
             ssh,
             firewall,
             website,
