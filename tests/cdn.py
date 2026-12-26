@@ -27,6 +27,9 @@ class Probe(unittest.TestCase):
         cmd.return_value.returncode = 28
         with self.assertRaisesRegex(ValueError, "无法获取"):
             m.edge_addresses("1.1.1.1")
+        response = json.dumps(dict(success=True, result=dict(ipv4_cidrs=["1.1.1.0/24"])))
+        cmd.side_effect = [cmd.return_value, subprocess.CompletedProcess([], 0, response)]
+        self.assertEqual(m.edge_addresses("1.1.1.1"), ["1.1.1.1"])
 
     @patch.object(m, "call")
     def test_edge_headers(self, cmd):

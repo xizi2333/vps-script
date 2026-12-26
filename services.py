@@ -895,10 +895,17 @@ def edge_addresses(raw):
     values = list(dict.fromkeys(re.split(r"[\s,，]+", raw.strip(" ,，"))))
     require(1 <= len(values) <= 50 and all(values), "请输入 1 至 50 个 IPv4 地址")
     addresses = [ipaddress.IPv4Address(v) for v in values]
-    result = call("curl", "-q", "-fsS", "--max-time", "12", "--max-filesize", "65536",
-                  "https://www.cloudflare.com/ips-v4", capture=True, check=False)
-    require(result.returncode == 0, "无法获取 Cloudflare 官方 IPv4 范围，请稍后重试")
-    ranges = [ipaddress.IPv4Network(line) for line in result.stdout.split()]
+    curl = ("curl", "-q", "-fsS", "--max-time", "10", "--max-filesize", "65536")
+    result = call(*curl, "https://www.cloudflare.com/ips-v4", capture=True, check=False)
+    if result.returncode == 0:
+        lines = result.stdout.split()
+    else:
+        result = call(*curl, "https://api.cloudflare.com/client/v4/ips", capture=True, check=False)
+        require(result.returncode == 0, "无法获取 Cloudflare 官方 IPv4 范围，请稍后重试")
+        data = json.loads(result.stdout)
+        require(data.get("success") is True, "Cloudflare 范围接口异常")
+        lines = data.get("result", {}).get("ipv4_cidrs", [])
+    ranges = [ipaddress.IPv4Network(line) for line in lines]
     for addr in addresses:
         require(addr.is_global and not addr.is_multicast and any(addr in net for net in ranges),
                 f"{addr} 不在 Cloudflare 公网 IPv4 范围内")
