@@ -17,6 +17,18 @@ import manager
 
 class Probe(unittest.TestCase):
     @patch.object(m, "call")
+    def test_edges(self, cmd):
+        cmd.return_value = subprocess.CompletedProcess([], 0, "1.1.1.0/24\n")
+        self.assertEqual(m.edge_addresses("1.1.1.1，1.1.1.2, 1.1.1.1"), ["1.1.1.1", "1.1.1.2"])
+        for bad in ["", "127.0.0.1", "1.1.2.1", "example.org", "1.1.1.1:443", "::1",
+                    " ".join(f"1.1.1.{i}" for i in range(51))]:
+            with self.assertRaises(ValueError):
+                m.edge_addresses(bad)
+        cmd.return_value.returncode = 28
+        with self.assertRaisesRegex(ValueError, "无法获取"):
+            m.edge_addresses("1.1.1.1")
+
+    @patch.object(m, "call")
     def test_edge_headers(self, cmd):
         n = dict(host="edge.example.org")
         cmd.return_value = subprocess.CompletedProcess([], 0, "HTTP/2 200\n")
@@ -69,6 +81,36 @@ class CDN(unittest.TestCase):
             self.error = None
             raise subprocess.CalledProcessError(1, args)
         return subprocess.CompletedProcess(args, 0, "", "nginx/1.26.3")
+
+    def test_edge_management(self):
+        m.cdn_prepare()
+        m.cdn_activate()
+        self.cmd.reset_mock()
+        def edit(action, *inputs):
+            with patch.object(m, "menu", return_value=action), patch.object(m, "ask", side_effect=inputs), \
+                    patch.object(m, "edge_addresses", side_effect=lambda raw: raw.split()), patch("builtins.print"):
+                m.edge_menu()
+        edit(2, "192.0.2.1", "-")
+        self.assertNotIn("edges", m.S["cdn"])
+        edit(3, "192.0.2.1", "自选")
+        edit(3, "192.0.2.1 192.0.2.2")
+        with patch.object(m, "menu", return_value=2), patch.object(m, "write") as export:
+            m.xmenu()
+        items = export.call_args.args[1].splitlines()
+        self.assertEqual(len(items), 5)
+        base, one, two = map(urllib.parse.urlsplit, items[2:])
+        self.assertEqual((one.hostname, two.hostname), ("192.0.2.1", "192.0.2.2"))
+        self.assertEqual(base.query, two.query)
+        self.assertEqual(urllib.parse.unquote(two.fragment), "自选-02")
+        edit(5, "1")
+        self.assertEqual(m.S["cdn"]["edges"], ["192.0.2.2"])
+        edit(4, "192.0.2.3", "-")
+        self.assertEqual(m.S["cdn"]["edges"], ["192.0.2.3"])
+        self.cmd.assert_not_called()
+        m.cdn_change(dict(m.S["cdn"], uuid="updated"))
+        self.assertEqual(urllib.parse.urlsplit(next(m.edge_links(m.S["cdn"]))).username, "updated")
+        edit(6)
+        self.assertNotIn("edges", m.S["cdn"])
 
     def test_lifecycle(self):
         m.cdn_prepare()

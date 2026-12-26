@@ -78,6 +78,8 @@ bash install.sh xizi2333/vps-script --from-local
 
 ### 可选的 Cloudflare + XHTTP 备用入口
 
+启用后，在 **7 → 6 → 4** 输入优选 IPv4，临时生成链接或保存地址。**7 → 2** 可同时导出域名节点和优选节点。Windows 可用独立的 [cf-optimizer](https://github.com/xizi2333/cf-optimizer) 分网卡测试和生成链接，无需登录 VPS。
+
 默认关闭。使用脚本部署网站和 TCP 443 的 Reality 后，从 **7 → 6** 添加备用域名。主域名始终保持「仅 DNS」，备用域名先用「仅 DNS」签发证书，通过本机验收后再单独开启代理。复用现有 Xray 和 Nginx，无需新增公网端口、常驻程序或 API Token。客户端需要手动切换节点。
 
 [Cloudflare 自助服务协议 §2.2.1(j)](https://www.cloudflare.com/terms/) 限制 VPN 及类似代理服务，仅在适用协议允许时启用。[查看配置、续期及移除步骤](docs/服务管理.md#cloudflare--xhttp-备用入口)

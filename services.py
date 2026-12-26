@@ -433,10 +433,10 @@ def config(nodes, d, backend):
                          S.get("strategy", "AsIs"))
 
 
-def link(k, n, d):
+def link(k, n, d, *, edge=None):
     if k == "c":
         host = n["host"]
-        uri = f"vless://{n['uuid']}@{host}:443"
+        uri = f"vless://{n['uuid']}@{edge or host}:443"
         params = dict(encryption="none", security="tls", type="xhttp", mode="packet-up",
                       host=host, sni=host, path=n["path"], alpn="h2", fp="chrome")
     elif k == "v":
@@ -661,7 +661,10 @@ def xmenu():
     if i == 5:
         nodes()
     if i == 2:
-        write("/root/xizi-links.txt", "\n".join(link(k, n, S["domain"]) for k, n in entries.items()) + "\n")
+        links = [link(k, n, S["domain"]) for k, n in entries.items()]
+        if "c" in entries:
+            links.extend(edge_links(entries["c"]))
+        write("/root/xizi-links.txt", "\n".join(links) + "\n")
     if i in (1, 3, 4):
         k = ask("协议 " + " 或 ".join(entries), next(iter(ns)))
         require(k in entries, "没有此节点")
@@ -888,6 +891,72 @@ def cdn_discard():
     print("已移除备用配置，保留证书文件。请删除不再使用的 DNS 记录和缓存规则。")
 
 
+def edge_addresses(raw):
+    values = list(dict.fromkeys(re.split(r"[\s,，]+", raw.strip(" ,，"))))
+    require(1 <= len(values) <= 50 and all(values), "请输入 1 至 50 个 IPv4 地址")
+    addresses = [ipaddress.IPv4Address(v) for v in values]
+    result = call("curl", "-q", "-fsS", "--max-time", "12", "--max-filesize", "65536",
+                  "https://www.cloudflare.com/ips-v4", capture=True, check=False)
+    require(result.returncode == 0, "无法获取 Cloudflare 官方 IPv4 范围，请稍后重试")
+    ranges = [ipaddress.IPv4Network(line) for line in result.stdout.split()]
+    for addr in addresses:
+        require(addr.is_global and not addr.is_multicast and any(addr in net for net in ranges),
+                f"{addr} 不在 Cloudflare 公网 IPv4 范围内")
+    return values
+
+
+def edge_links(n):
+    prefix = n.get("edgePrefix") or n["name"]
+    for i, addr in enumerate(n.get("edges", []), 1):
+        yield link("c", dict(n, name=f"{prefix}-{i:02d}"), n["host"], edge=ipaddress.IPv4Address(addr))
+
+
+def edge_menu():
+    n = S["cdn"]
+    old = n.get("edges", [])
+    print("优选地址仅用于导出，原域名节点保留。名称前缀", n.get("edgePrefix") or n["name"])
+    for i, addr in enumerate(old, 1):
+        print(f"{i:2}. {addr}")
+    action = menu("查看已保存的优选链接", "临时生成链接", "追加地址", "替换地址及前缀",
+                  "删除指定地址", "清空优选地址")
+    if action == 1:
+        require(old, "尚未保存优选地址")
+        print("\n".join(edge_links(n)))
+        return
+    updated = dict(n)
+    if action in (2, 3, 4):
+        print("一行输入，空格、逗号均可分隔，最多 50 个。格式示例 192.0.2.1,192.0.2.2")
+        addresses = edge_addresses(ask("Cloudflare IPv4"))
+        if action == 3:
+            addresses = list(dict.fromkeys(old + addresses))
+            require(len(addresses) <= 50, "合计超过 50 个地址")
+        updated["edges"] = addresses
+        if action != 3 or not old:
+            prefix = ask("名称前缀（- 跟随备用节点名称）", n.get("edgePrefix") or "-")
+            updated["edgePrefix"] = "" if prefix == "-" else prefix
+        if action == 2:
+            print("\n".join(edge_links(updated)))
+            return
+        if action == 4 and old:
+            confirm("替换已保存的优选地址及前缀")
+    elif action == 5:
+        require(old, "尚未保存优选地址")
+        index = int(ask("要删除的地址编号"))
+        require(1 <= index <= len(old), "编号无效")
+        updated["edges"] = old[:index-1] + old[index:]
+    elif action == 6:
+        confirm("清空已保存的优选地址及前缀")
+        updated["edges"] = []
+    else:
+        return
+    if not updated["edges"]:
+        updated.pop("edges")
+        updated.pop("edgePrefix", None)
+    S["cdn"] = updated
+    save()
+    print("已保存。菜单 7 → 2 可重新导出全部链接。")
+
+
 def cdn_menu():
     n = cdn_record()
     if not n:
@@ -905,7 +974,8 @@ def cdn_menu():
             cdn_discard()
     else:
         print(n["name"], n["host"], "TCP 443 → 127.0.0.1:" + str(n["port"]))
-        i = menu("查看 v2rayN 链接", "检查回源和 Cloudflare 边缘 HTTPS", "移除备用入口")
+        i = menu("查看 v2rayN 链接", "检查回源和 Cloudflare 边缘 HTTPS", "移除备用入口",
+                 f"优选 IPv4 与批量链接（已保存 {len(n.get('edges', []))} 个）")
         if i == 1:
             print(link("c", n, n["host"]))
         elif i == 2:
@@ -916,3 +986,5 @@ def cdn_menu():
             confirm("移除备用入口并停止该域名续期，Xray 会重启")
             cdn_change(None)
             cdn_discard()
+        elif i == 4:
+            page(edge_menu)
