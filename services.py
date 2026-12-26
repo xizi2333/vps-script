@@ -1,4 +1,5 @@
 from host import *
+from contextlib import contextmanager
 import socket, uuid, urllib.parse, getpass
 
 SITE = P("/var/www/xizi")
@@ -90,11 +91,15 @@ def templates():
         save()
 
 
-def nginx(d, https=True, local=False):
+def nginx_tls():
     version = call("nginx", "-v", capture=True).stderr
     parts = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", version)
     require(parts, "无法识别 Nginx 版本")
-    h2 = " ssl;\n http2 on;" if tuple(map(int, parts.groups())) >= (1,25,1) else " ssl http2;"
+    return " ssl;\n http2 on;" if tuple(map(int, parts.groups())) >= (1, 25, 1) else " ssl http2;"
+
+
+def nginx(d, https=True, local=False):
+    h2 = nginx_tls()
     public = S.get("public", 443)
     suffix = "" if public == 443 else ":" + str(public)
     listen = "127.0.0.1:" + str(S.get("backend", 8443)) if local else str(public)
@@ -172,6 +177,7 @@ fi
 
 def web(local=None):
     d = domain(ask("主域名", S.get("domain", "")))
+    require(d != cdn_record().get("host"), "备用域名不能作为主域名")
     dns(d)
     prev = S.get("domain")
     require(not CONF.exists() or S.get("web"), "已有 Nginx 配置")
@@ -336,12 +342,17 @@ def strategy_menu():
     require(data.get("routing") == expected.get("routing") and data.get("outbounds") == expected["outbounds"],
             "存在其他路由或出站配置，停止覆盖")
     data.pop("routing", None)
+    apply_xray(with_strategy(data, strategy), dict(strategy=strategy))
+    print("已应用", STRATEGIES[strategy])
+
+
+def apply_xray(data, changes, verify=None):
     candidate = candidate_path(XR)
     running = active("xray")
     old = S.copy()
     try:
-        write(candidate, json.dumps(with_strategy(data, strategy), indent=2), 0o640, "xray")
-        call("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", candidate)
+        write(candidate, json.dumps(data, indent=2), 0o640, "xray")
+        call("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", candidate, capture=True)
         backup = snapshot(XR)
         try:
             candidate.replace(XR)
@@ -349,7 +360,14 @@ def strategy_menu():
                 call("systemctl", "restart", "xray")
                 time.sleep(2)
                 require(active("xray"), "Xray 启动失败")
-            S.update(strategy=strategy, xrhash=digest(XR))
+            if verify:
+                verify()
+            for key, value in changes.items():
+                if value is None:
+                    S.pop(key, None)
+                else:
+                    S[key] = value
+            S["xrhash"] = digest(XR)
             save()
         except BaseException:
             restore(XR, backup)
@@ -360,7 +378,6 @@ def strategy_menu():
             raise
     finally:
         candidate.unlink(missing_ok=True)
-    print("已应用", STRATEGIES[strategy])
 
 
 def config(nodes, d, backend):
@@ -407,12 +424,19 @@ def config(nodes, d, backend):
                 ),
             )
         )
+    if S.get("cdn"):
+        ins.append(cdn_inbound(S["cdn"]))
     return with_strategy(dict(log=dict(access="none", loglevel="warning"), inbounds=ins),
                          S.get("strategy", "AsIs"))
 
 
 def link(k, n, d):
-    if k == "v":
+    if k == "c":
+        host = n["host"]
+        uri = f"vless://{n['uuid']}@{host}:443"
+        params = dict(encryption="none", security="tls", type="xhttp", mode="packet-up",
+                      host=host, sni=host, path=n["path"], alpn="h2", fp="chrome")
+    elif k == "v":
         uri = f"vless://{n['uuid']}@{d}:{n['port']}"
         params = dict(
             encryption="none",
@@ -474,6 +498,8 @@ def candidate_path(path):
 
 
 def deploy(nodes):
+    if cdn_record():
+        require(nodes.get("v", {}).get("port") == 443, "请先从菜单 7 → 6 移除备用入口，再更改 Reality 443")
     old = S.get("nodes", {})
     require(not XR.exists() or S.get("xrhash") == digest(XR), "非托管配置或配置被手动修改")
     for k, n in nodes.items():
@@ -609,14 +635,24 @@ def xmenu():
     ns = S["nodes"]
     for k, n in ns.items():
         print(k, n["name"], n["port"], n.get("hop", ""))
-    i = menu("查看链接", "导出全部到 /root/xizi-links.txt", "改名称", "重置单个凭据", "重新选择协议、端口及跳跃")
+    if S.get("cdn"):
+        print("c", S["cdn"]["name"], "443 (CF + XHTTP)")
+    i = menu("查看链接", "导出全部到 /root/xizi-links.txt", "改名称", "重置单个凭据",
+             "重新选择协议、端口及跳跃", "Cloudflare + XHTTP 备用入口")
+    if i == 6:
+        page(cdn_menu)
+        return
+    entries = dict(ns)
+    if S.get("cdn"):
+        entries["c"] = S["cdn"]
     if i == 5:
         nodes()
     if i == 2:
-        write("/root/xizi-links.txt", "\n".join(link(k, n, S["domain"]) for k, n in ns.items()) + "\n")
+        write("/root/xizi-links.txt", "\n".join(link(k, n, S["domain"]) for k, n in entries.items()) + "\n")
     if i in (1, 3, 4):
-        k = ask("协议 v 或 h", next(iter(ns)))
-        n = ns[k]
+        k = ask("协议 " + " 或 ".join(entries), next(iter(ns)))
+        require(k in entries, "没有此节点")
+        n = entries[k]
         if i == 1:
             print(link(k, n, S["domain"]))
         if i == 3:
@@ -624,6 +660,237 @@ def xmenu():
             save()
         if i == 4:
             confirm("旧凭据将失效")
+            if k == "c":
+                cdn_change(dict(n, uuid=str(uuid.uuid4())))
+                return
             updated = json.loads(json.dumps(ns))
             updated[k].update(credentials(k))
             deploy(updated)
+
+
+CDN_CONF = P("/etc/nginx/conf.d/zz-xizi-cdn.conf")
+CDN_CERT = P("/etc/ssl/xizi-cdn")
+CDN_TAG = "xizi-xhttp"
+
+
+def cdn_record():
+    return S.get("cdn") or S.get("cdnPending") or {}
+
+
+def cdn_inbound(n):
+    return dict(
+        tag=CDN_TAG, listen="127.0.0.1", port=n["port"], protocol="vless",
+        settings=dict(clients=[dict(id=n["uuid"])], decryption="none"),
+        streamSettings=dict(network="xhttp", security="none",
+                            xhttpSettings=dict(host=n["host"], path=n["path"], mode="packet-up")),
+    )
+
+
+def cdn_nginx(n, tls):
+    d = n["host"]
+    http = f"""# xizi
+server {{
+ listen 80;
+ server_name {d};
+ access_log off;
+ location ^~ /.well-known/acme-challenge/ {{ root {WEB}; }}
+ location / {{ return 404; }}
+}}
+"""
+    if not tls:
+        return http
+    return http + f"""server {{
+ listen 127.0.0.1:{S['backend']}{nginx_tls()}
+ server_name {d};
+ ssl_certificate {CDN_CERT}/{d}/fullchain.pem;
+ ssl_certificate_key {CDN_CERT}/{d}/privkey.pem;
+ ssl_protocols TLSv1.2 TLSv1.3;
+ access_log off;
+ root {SITE};
+ location ^~ /.well-known/acme-challenge/ {{ root {WEB}; }}
+ location ^~ {n['path']} {{
+  proxy_pass http://127.0.0.1:{n['port']};
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header Connection "";
+  proxy_buffering off;
+  proxy_request_buffering off;
+  proxy_cache off;
+  proxy_read_timeout 1h;
+  proxy_send_timeout 1h;
+  client_max_body_size 2m;
+  gzip off;
+  add_header Cache-Control "no-store" always;
+ }}
+ location / {{ try_files $uri $uri/ =404; }}
+}}
+"""
+
+
+def cdn_check_files():
+    require(XR.is_file() and not XR.is_symlink() and digest(XR) == S.get("xrhash"),
+            "需要未被修改的托管 Xray")
+    require(not CDN_CONF.is_symlink(), "备用站点配置不能是链接")
+    if cdn_record():
+        require(CDN_CONF.is_file() and digest(CDN_CONF) == cdn_record()["confHash"], "备用站点配置被修改")
+    else:
+        require(not CDN_CONF.exists(), "备用站点配置冲突")
+
+
+@contextmanager
+def cdn_site(n, tls=False):
+    """调用方负责提交状态。出错时恢复此前生效的虚拟主机。"""
+    previous = S.copy()
+    backup = snapshot(CDN_CONF)
+    try:
+        if n:
+            write(CDN_CONF, cdn_nginx(n, tls))
+            n["confHash"] = digest(CDN_CONF)
+        else:
+            CDN_CONF.unlink()
+        call("nginx", "-t", capture=True)
+        call("systemctl", "reload", "nginx")
+        time.sleep(1)
+        yield
+    except BaseException:
+        S.clear()
+        S.update(previous)
+        restore(CDN_CONF, backup)
+        call("systemctl", "reload", "nginx", check=False)
+        raise
+
+
+def cdn_probe(n, edge=False):
+    d = n["host"]
+    resolve = [] if edge else ["--resolve", f"{d}:443:127.0.0.1"]
+    r = call("curl", "--noproxy", "*", "--max-time", "8", "-sSI", *resolve,
+             f"https://{d}/", capture=True, check=False)
+    return (r.returncode == 0 and re.search(r"^HTTP/\S+ 200\b", r.stdout) is not None
+            and (not edge or re.search(r"(?im)^cf-ray:", r.stdout) is not None))
+
+
+def cdn_listens(n):
+    listeners = out("ss", "-Hlntp", "sport = :" + str(n["port"])).splitlines()
+    return (len(listeners) == 1 and listeners[0].split()[3] == "127.0.0.1:" + str(n["port"])
+            and '"xray"' in listeners[0])
+
+
+def cdn_verify(n):
+    require(cdn_listens(n) and cdn_probe(n),
+            "备用入口监听或本机 443 回源验收失败")
+    require(cdn_probe(dict(host=S["domain"])), "主站 443 验收失败")
+
+
+def cdn_change(new):
+    cdn_check_files()
+    require(active("xray") and active("nginx"), "请先恢复 Xray 和 Nginx")
+    data = json.loads(XR.read_text())
+    ins = data["inbounds"]
+    old = S.get("cdn")
+    found = [item for item in ins if item.get("tag") == CDN_TAG]
+    require(found == ([cdn_inbound(old)] if old else []), "备用入站归属异常")
+    if old:
+        ins.remove(found[0])
+    if new:
+        ins.append(cdn_inbound(new))
+    if old and new:
+        apply_xray(data, dict(cdn=new), lambda: cdn_verify(new))
+        return
+    record = dict(new or old)
+    with cdn_site(record, bool(new)):
+        changes = dict(cdn=record if new else None, cdnPending=None if new else record)
+        apply_xray(data, changes, (lambda: cdn_verify(record)) if new else None)
+
+
+def cdn_acme_conf(d):
+    return ACME.parent / (d + "_ecc") / (d + ".conf")
+
+
+def cdn_prepare():
+    cdn_check_files()
+    require(S.get("web") and S.get("nodes", {}).get("v", {}).get("port") == 443
+            and active("xray") and active("nginx") and active("xizi-acme.timer"),
+            "请先部署托管网站、续期定时器和 TCP 443 的 Reality 节点")
+    print("仅在 Cloudflare 服务许可允许时使用。主域名保持仅 DNS，另准备一个独立子域名。")
+    d = domain(ask("备用域名"))
+    require(d != S["domain"] and not re.fullmatch(r"[0-9.]+", d), "请使用独立的备用域名")
+    require(not (CDN_CERT / d).exists() or d in S.get("cdnCertificates", []), "该域名的证书目录已存在")
+    require(not cdn_acme_conf(d).exists() and not (ACME.parent / d / (d + ".conf")).exists(),
+            "该域名已有 ACME 配置，不能接管")
+    existing = out("nginx", "-T")
+    require(not any(d in names.lower().split() for names in re.findall(r"\bserver_name\s+([^;]+);", existing)),
+            "该域名已有站点")
+    name = ask("备用节点名称", "xizi-CF-XHTTP")
+    p = chooseport("XHTTP 回环 TCP（无需放行）", 10085)
+    dns(d)
+    confirm("建立备用站点，签发独立证书并重启 Xray，已有连接将短暂中断")
+    n = dict(host=d, name=name, port=p, uuid=str(uuid.uuid4()), path="/" + secrets.token_hex(16) + "/")
+    with cdn_site(n):
+        S["cdnPending"] = n
+        S["cdnCertificates"] = sorted(set(S.get("cdnCertificates", [])) | {d})
+        save()
+
+
+def cdn_activate():
+    cdn_check_files()
+    n = S["cdnPending"]
+    d = n["host"]
+    require(active("xizi-acme.timer"), "请先恢复续期定时器")
+    require(not busy("tcp", n["port"], n["port"]), "回环端口已被占用，请取消准备后重新选择")
+    directory = CDN_CERT / d
+    require(not CDN_CERT.is_symlink() and not directory.is_symlink()
+            and not any((directory / f).is_symlink() for f in ("privkey.pem", "fullchain.pem")),
+            "证书路径异常")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    result = call(ACME, "--issue", "--server", "letsencrypt", "-w", WEB,
+                  "-d", d, "--keylength", "ec-384", check=False, capture=True)
+    require(result.returncode in (0, 2), "签发失败，请检查仅 DNS 解析和 HTTP-01 后从菜单 7 → 6 重试")
+    call(ACME, "--install-cert", "--ecc", "-d", d, "--key-file", directory / "privkey.pem",
+         "--fullchain-file", directory / "fullchain.pem", "--reloadcmd",
+         "nginx -t && systemctl reload nginx", capture=True)
+    (directory / "privkey.pem").chmod(0o600)
+    cdn_change(n)
+    print("源站已启用。仅将备用域名改为已代理，使用 Full (strict)，为该主机绕过缓存。")
+    print("待边缘证书生效后检查入口，再复制链接。")
+
+
+def cdn_discard():
+    cdn_check_files()
+    d = S["cdnPending"]["host"]
+    if cdn_acme_conf(d).is_file():
+        call(ACME, "--remove", "--ecc", "-d", d, capture=True)
+    with cdn_site(None):
+        S.pop("cdnPending")
+        save()
+    print("已移除备用配置，保留证书文件。请删除不再使用的 DNS 记录和缓存规则。")
+
+
+def cdn_menu():
+    n = cdn_record()
+    if not n:
+        if menu("启用 Cloudflare + VLESS + XHTTP"):
+            cdn_prepare()
+            cdn_activate()
+    elif S.get("cdnPending"):
+        print("准备中", n["host"], "请先保持仅 DNS")
+        i = menu("继续签发并启用", "取消准备并停止该域名续期")
+        if i == 1:
+            confirm("启用时将重启 Xray")
+            cdn_activate()
+        elif i == 2:
+            confirm("取消准备")
+            cdn_discard()
+    else:
+        print(n["name"], n["host"], "TCP 443 → 127.0.0.1:" + str(n["port"]))
+        i = menu("查看 v2rayN 链接", "检查回源和 Cloudflare 边缘 HTTPS", "移除备用入口")
+        if i == 1:
+            print(link("c", n, n["host"]))
+        elif i == 2:
+            print("本机 443 回源", "正常" if cdn_probe(n) else "失败")
+            print("边缘 HTTPS 与 CF-Ray", "正常" if cdn_probe(n, True) else "未确认")
+            print("请在客户端验证 XHTTP 实际通信。")
+        elif i == 3:
+            confirm("移除备用入口并停止该域名续期，Xray 会重启")
+            cdn_change(None)
+            cdn_discard()

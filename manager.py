@@ -370,6 +370,8 @@ def dropunit(n):
 
 
 def remove(kind):
+    if kind in ("xray", "website"):
+        require(not cdn_record(), "请先在菜单 7 → 6 移除备用入口或取消准备")
     confirm("移除托管组件 " + kind)
     purge_data = kind == "beszel" and S.get("mode") and yes("永久删除此安装的 Beszel 数据及管理员信息")
     if kind == "website":
@@ -460,6 +462,7 @@ def uninstall():
         if sys.stdin.isatty():
             raise Back
     if i == 3:
+        require(not cdn_record(), "请先在菜单 7 → 6 移除备用入口或取消准备")
         if "mtgHash" in S:
             remove("mtg")
         if "xrayHash" in S:
@@ -594,6 +597,15 @@ def checks(export=False):
     if S.get("nodes"):
         rows.append("Xray 出站策略 " + STRATEGIES[S.get("strategy", "AsIs")])
         test("Xray 配置", ok("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", XR))
+    if S.get("cdnPending"):
+        rows.append("备用入口准备未完成（菜单 7 → 6）")
+    if S.get("cdn"):
+        n = S["cdn"]
+        test("XHTTP 回环监听", cdn_listens(n))
+        test("备用证书剩余至少 15 天", ok("openssl", "x509", "-noout", "-checkend", "1296000",
+                                           "-in", CDN_CERT / n["host"] / "fullchain.pem"))
+        test("备用站点配置", CDN_CONF.is_file() and digest(CDN_CONF) == n["confHash"])
+        test("备用站点本机 HTTPS", cdn_probe(n))
     if S.get("hook"):
         test("UDP NAT", "XIZI-HY2" in out("iptables", "-t", "nat", "-S"))
     if S.get("domain"):

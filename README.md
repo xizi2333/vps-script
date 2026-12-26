@@ -60,7 +60,7 @@ bash install.sh xizi2333/vps-script --from-local
 | 查看配置、管理 Swap 和网络 | **1–3** | 检查已有 Swap、BBR 和 fq，按需更新 Debian 软件包 |
 | 修改 SSH 或管理防火墙 | **4–5** | 添加公钥与关闭密码登录分开操作。端口支持 `80,443,9000-9010` |
 | 部署 HTTPS 网站 | **6** | 准备一个主域名，手动添加 A 记录，选择模板并通过 HTTP-01 申请证书 |
-| 管理 Xray | **7** | 可选 VLESS + REALITY + Vision、Hysteria2 或两者。支持名称、端口、跳跃范围和 v2rayN 链接导出 |
+| 管理 Xray | **7** | 可选 VLESS + REALITY + Vision、Hysteria2 或两者。已有 Reality 443 后，可在 **7 → 6** 添加 CF + XHTTP 备用入口。支持名称、端口、跳跃范围和 v2rayN 链接导出 |
 | Telegram 代理 | **8** | 独立安装 mtg、查看链接、更换端口或密钥、管理服务 |
 | 查看服务器监控 | **9** | 本机 Hub + Agent，或在另一台机器上单独安装 Agent 接入已有 Hub |
 | 检查状态、清理磁盘 | **10–11** | 查看服务、证书、定时器和日志占用，按需生成脱敏报告 |
@@ -76,6 +76,12 @@ bash install.sh xizi2333/vps-script --from-local
 
 将域名的 A 记录指向 VPS 公网 IPv4。使用 Cloudflare 时选择「仅 DNS」，核对是否存在其他 A 或 AAAA 记录。无需 Cloudflare API Token。脚本使用 Nginx 和 acme.sh，默认申请 Let's Encrypt ECC P-384 证书，由 systemd 定时检查续期。[查看服务配置](docs/服务管理.md)
 
+### 可选的 Cloudflare + XHTTP 备用入口
+
+默认关闭。使用脚本部署网站和 TCP 443 的 Reality 后，从 **7 → 6** 添加备用域名。主域名始终保持「仅 DNS」，备用域名先用「仅 DNS」签发证书，通过本机验收后再单独开启代理。复用现有 Xray 和 Nginx，无需新增公网端口、常驻程序或 API Token。客户端需要手动切换节点。
+
+[Cloudflare 自助服务协议 §2.2.1(j)](https://www.cloudflare.com/terms/) 限制 VPN 及类似代理服务，仅在适用协议允许时启用。[查看配置、续期及移除步骤](docs/服务管理.md#cloudflare--xhttp-备用入口)
+
 ## 端口规划
 
 下表为默认值。请按实际选择同时检查云防火墙与系统防火墙，无需一次开放全部端口。
@@ -85,6 +91,7 @@ bash install.sh xizi2333/vps-script --from-local
 | SSH | 当前 SSH 端口 | 保留已有管理入口，优先限制可信来源 |
 | HTTP 跳转和证书验证 | TCP 80 | 使用 HTTP-01 时保持公网可达 |
 | HTTPS / VLESS | TCP 443 | 网站独立运行时由 Nginx 监听，启用 VLESS 后由 Xray 接入 |
+| 可选 XHTTP 回环入站 | TCP 10085 | 仅本机，可更换。对外复用 TCP 443 |
 | 网站回环后端 | TCP 8443 | 仅本机，无需公网放行 |
 | Hysteria2 | UDP 8443 | 按配置放行，TCP 与 UDP 可使用相同端口号 |
 | 可选端口跳跃 | UDP 20000–20099 | 仅在启用时放行选定范围，当前使用 IPv4 转发 |

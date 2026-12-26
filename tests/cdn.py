@@ -1,0 +1,150 @@
+"""离线验证备用入口的生成、安装、故障恢复和移除。"""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.parse
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import core
+import services as m
+import manager
+
+
+class Probe(unittest.TestCase):
+    @patch.object(m, "call")
+    def test_edge_headers(self, cmd):
+        n = dict(host="edge.example.org")
+        cmd.return_value = subprocess.CompletedProcess([], 0, "HTTP/2 200\n")
+        self.assertTrue(m.cdn_probe(n))
+        self.assertIn("edge.example.org:443:127.0.0.1", cmd.call_args.args)
+        self.assertFalse(m.cdn_probe(n, True))
+        self.assertNotIn("--resolve", cmd.call_args.args)
+        cmd.return_value.stdout += "CF-Ray: test\n"
+        self.assertTrue(m.cdn_probe(n, True))
+        cmd.return_value.stdout = "HTTP/2 403\nCF-Ray: test\n"
+        self.assertFalse(m.cdn_probe(n, True))
+
+
+class CDN(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.multiple(m, XR=root / "config.json", CDN_CONF=root / "cdn.conf",
+                                           CDN_CERT=root / "ssl", ACME=root / "acme" / "acme.sh"))
+        stack.enter_context(patch.multiple(core, STATE=root / "state", BACK=root / "back"))
+        stack.enter_context(patch("core.os.chown"))
+        stack.enter_context(patch("core.shutil.chown"))
+        stack.enter_context(patch("services.time.sleep"))
+        for key, value in dict(active=True, busy=False, chooseport=10085, cdn_listens=True,
+                               cdn_probe=True, dns=None, out="", confirm=None).items():
+            stack.enter_context(patch.object(m, key, return_value=value))
+        stack.enter_context(patch.object(m, "ask", side_effect=["edge.example.org", "备用 #1"]))
+        self.cmd = stack.enter_context(patch.object(m, "call", side_effect=self.command))
+        self.error = None
+        nodes = dict(v=dict(port=443, uuid="main", private="private", sid="abcd", public="public", name="v"),
+                     h=dict(port=8443, password="password", hop="20000-20099", name="h"))
+        stack.enter_context(patch.dict(m.S, dict(nodes=nodes, web=True, strategy="ForceIPv4",
+                                                 domain="main.example.org", backend=8443), clear=True))
+        self.base = m.config(nodes, "main.example.org", 8443)
+        m.XR.write_text(json.dumps(self.base))
+        m.S["xrhash"] = m.digest(m.XR)
+
+    def command(self, *args, **kwargs):
+        if args[:2] == (m.ACME, "--issue"):
+            cfg = m.cdn_acme_conf(args[args.index("-d") + 1])
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.touch()
+            if self.error == "issue":
+                return subprocess.CompletedProcess(args, 1)
+        if args[:2] == (m.ACME, "--install-cert"):
+            args[args.index("--key-file") + 1].touch()
+            self.assertEqual(args[-1], "nginx -t && systemctl reload nginx")
+        if args == self.error:
+            self.error = None
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(args, 0, "", "nginx/1.26.3")
+
+    def test_lifecycle(self):
+        m.cdn_prepare()
+        self.assertNotIn("proxy_pass", m.CDN_CONF.read_text())
+        m.cdn_activate()
+        n = m.S["cdn"]
+        self.assertNotIn("cdnPending", m.S)
+        cfg = json.loads(m.XR.read_text())
+        self.assertEqual(cfg, m.config(m.S["nodes"], m.S["domain"], 8443))
+        inbound = cfg["inbounds"].pop()
+        self.assertEqual(cfg, self.base)
+        self.assertEqual(inbound["listen"], "127.0.0.1")
+        settings = inbound["streamSettings"]["xhttpSettings"]
+        uri = urllib.parse.urlsplit(m.link("c", n, m.S["domain"]))
+        q = dict(urllib.parse.parse_qsl(uri.query))
+        self.assertEqual((uri.hostname, uri.port, uri.username), (n["host"], 443, n["uuid"]))
+        self.assertEqual((q["type"], q["security"], q["sni"]), ("xhttp", "tls", n["host"]))
+        self.assertEqual(settings, {k: q[k] for k in ("path", "host", "mode")})
+        self.assertEqual(q["mode"], "packet-up")
+        self.assertNotIn("flow", q)
+        self.assertEqual(urllib.parse.unquote(uri.fragment), n["name"])
+        text = m.CDN_CONF.read_text()
+        self.assertIn("listen 127.0.0.1:8443 ssl;", text)
+        self.assertIn("location ^~ " + n["path"], text)
+        self.assertIn("proxy_pass http://127.0.0.1:10085;", text)
+        self.assertNotIn(n["uuid"], text)
+        self.assertIn("proxy_buffering off;", text)
+        with patch.object(m, "menu", return_value=2), patch.object(m, "write") as export:
+            m.xmenu()
+            self.assertEqual(len(export.call_args.args[1].splitlines()), 3)
+        with patch.object(m, "menu", return_value=4), patch.object(m, "ask", return_value="c"):
+            m.xmenu()
+            self.assertNotEqual(m.S["cdn"]["uuid"], n["uuid"])
+        m.cdn_change(None)
+        self.assertEqual(json.loads(m.XR.read_text()), self.base)
+        m.cdn_discard()
+        self.assertFalse(m.CDN_CONF.exists() or m.cdn_record())
+        self.assertEqual(m.S["xrhash"], m.digest(m.XR))
+        self.cmd.assert_any_call(m.ACME, "--remove", "--ecc", "-d", n["host"], capture=True)
+
+    def test_rollback(self):
+        m.cdn_prepare()
+        before = [p.read_bytes() for p in (m.CDN_CONF, m.XR, core.STATE)]
+        for error in ["issue", ("nginx", "-t"), ("systemctl", "restart", "xray"), "origin"]:
+            self.error = error
+            m.cdn_probe.return_value = error != "origin"
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                m.cdn_activate()
+            self.assertEqual([p.read_bytes() for p in (m.CDN_CONF, m.XR, core.STATE)], before)
+            self.assertEqual(m.S, json.loads(core.STATE.read_text()))
+            self.assertFalse(m.candidate_path(m.XR).exists())
+        m.cdn_probe.return_value = True
+        m.cdn_activate()
+        self.assertIn("cdn", m.S)
+
+    def test_guards(self):
+        m.cdn_prepare()
+        with self.assertRaises(ValueError):
+            m.deploy({"h": m.S["nodes"]["h"]})
+        with self.assertRaises(ValueError):
+            manager.remove("xray")
+        with patch.object(m, "ask", return_value="edge.example.org"), self.assertRaises(ValueError):
+            m.web()
+        m.CDN_CONF.write_text("edited")
+        with self.assertRaises(ValueError):
+            m.cdn_discard()
+        self.assertEqual(m.CDN_CONF.read_text(), "edited")
+
+    def test_existing_certificate(self):
+        path = m.cdn_acme_conf("edge.example.org")
+        path.parent.mkdir(parents=True)
+        path.touch()
+        with self.assertRaises(ValueError):
+            m.cdn_prepare()
+        self.assertFalse(m.cdn_record() or m.CDN_CONF.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
