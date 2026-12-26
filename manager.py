@@ -313,6 +313,8 @@ def updatebin(kind):
             call("systemctl", "restart", n)
             time.sleep(2)
             require(active(n), "启动失败")
+            if n == "xray" and S.get("cdn"):
+                cdn_verify(S["cdn"])
             if n == "mtg":
                 mtg_ready(S["mtg"]["port"])
     except BaseException:
@@ -672,6 +674,10 @@ def rollback_manager(base):
         target = link.resolve()
         require(link.is_symlink() and target.parent == base and target.name.startswith("build.")
                 and (target / "xizi.sh").is_file(), "安装路径无效")
+    if cdn_record():
+        version = (after / "VERSION").read_text().strip()
+        require(re.fullmatch(r"\d+\.\d+\.\d+", version) and tuple(map(int, version.split("."))) >= (1, 3, 0),
+                "上版不支持备用入口，请先从菜单 7 → 6 移除或取消准备")
     with tempfile.TemporaryDirectory(dir=base) as td:
         swap = P(td)
         (swap / "next").symlink_to(after)

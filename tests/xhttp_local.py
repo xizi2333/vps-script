@@ -46,6 +46,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as processes:
     m.SITE = root / "html"
     m.SITE.mkdir()
     (m.SITE / "index.html").write_text("local-origin")
+    m.WEB = root / "acme"
+    challenge = ".well-known/acme-challenge/local-test"
+    (m.WEB / challenge).parent.mkdir(parents=True)
+    (m.WEB / challenge).write_text("local-challenge")
     m.CERT, m.CDN_CERT = root / "primary", root / "cdn"
     main, edge = "main.example.org", "edge.example.org"
     ca = root / "ca.pem"
@@ -89,6 +93,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as processes:
     for host in (main, edge):
         assert m.out(*curl, "--noproxy", "*", "--cacert", ca, "--resolve",
                      f"{host}:{public}:127.0.0.1", f"https://{host}:{public}/") == "local-origin"
+        assert m.out(*curl, "--noproxy", "*", "--resolve", f"{host}:{http}:127.0.0.1",
+                     f"http://{host}:{http}/{challenge}") == "local-challenge"
+    assert m.out(*curl, "--noproxy", "*", "--cacert", ca, "--resolve", f"{edge}:{public}:127.0.0.1",
+                 f"https://{edge}:{public}/{challenge}") == "local-challenge"
     response = m.out("curl", "-sS", "--max-time", "8", "--noproxy", "", "--socks5", f"127.0.0.1:{socks}",
                      "-o", "/dev/null", "-w", "%{http_code}", "http://192.0.2.1/")
     assert response == "403", response

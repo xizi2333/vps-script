@@ -346,9 +346,11 @@ def strategy_menu():
     print("已应用", STRATEGIES[strategy])
 
 
-def apply_xray(data, changes, verify=None):
+def apply_xray(data, changes):
     candidate = candidate_path(XR)
     running = active("xray")
+    if changes.get("cdn"):
+        require(running, "Xray 已停止，取消启用备用入口")
     old = S.copy()
     try:
         write(candidate, json.dumps(data, indent=2), 0o640, "xray")
@@ -360,8 +362,9 @@ def apply_xray(data, changes, verify=None):
                 call("systemctl", "restart", "xray")
                 time.sleep(2)
                 require(active("xray"), "Xray 启动失败")
-            if verify:
-                verify()
+                cdn = changes.get("cdn", S.get("cdn"))
+                if cdn:
+                    cdn_verify(cdn)
             for key, value in changes.items():
                 if value is None:
                     S.pop(key, None)
@@ -500,8 +503,10 @@ def candidate_path(path):
 def deploy(nodes):
     if cdn_record():
         require(nodes.get("v", {}).get("port") == 443, "请先从菜单 7 → 6 移除备用入口，再更改 Reality 443")
+        cdn_check_files()
+    else:
+        require(not XR.exists() or S.get("xrhash") == digest(XR), "非托管配置或配置被手动修改")
     old = S.get("nodes", {})
-    require(not XR.exists() or S.get("xrhash") == digest(XR), "非托管配置或配置被手动修改")
     for k, n in nodes.items():
         rule("https" if k == "v" else "hy2", n["port"], "tcp" if k == "v" else "udp")
     d = S["domain"]
@@ -529,6 +534,8 @@ def deploy(nodes):
             f"{BIN}/xray run -config {XR}",
             f"ExecStartPre={BIN}/xray run -test -config {XR}\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE",
         )
+        if S.get("cdn"):
+            cdn_verify(S["cdn"])
         hop(nodes.get("h", {}))
     except BaseException:
         S["public"] = prev
@@ -560,6 +567,8 @@ def nodes(keys=None):
         require(i, "取消")
         keys = ["", "v", "h", "vh"][i]
     require(keys, "请选择协议")
+    if cdn_record():
+        require("v" in keys, "请先从菜单 7 → 6 移除备用入口，再移除 Reality")
     if not S.get("domain"):
         web()
     if "h" in keys:
@@ -583,7 +592,11 @@ def node_form(keys):
     prefix = "xizi"
     steps = ["prefix"] if any(k not in old for k in keys) else []
     for k in keys:
-        steps += [k + "name", k + "port"]
+        steps.append(k + "name")
+        if k == "v" and cdn_record():
+            print("备用入口共用 Reality TCP 443，保留该端口")
+        else:
+            steps.append(k + "port")
     hopping = bool(old.get("h", {}).get("hop"))
     if "h" in keys:
         steps.append("toggle")
@@ -740,6 +753,9 @@ def cdn_check_files():
 @contextmanager
 def cdn_site(n, tls=False):
     """调用方负责提交状态。出错时恢复此前生效的虚拟主机。"""
+    running = active("nginx")
+    if tls:
+        require(running, "Nginx 已停止，取消启用备用入口")
     previous = S.copy()
     backup = snapshot(CDN_CONF)
     try:
@@ -748,15 +764,20 @@ def cdn_site(n, tls=False):
             n["confHash"] = digest(CDN_CONF)
         else:
             CDN_CONF.unlink()
-        call("nginx", "-t", capture=True)
-        call("systemctl", "reload", "nginx")
-        time.sleep(1)
+        check = call("nginx", "-t", capture=True)
+        if n:
+            require(f'conflicting server name "{n["host"]}"' not in check.stderr.lower(),
+                    "Nginx 备用域名冲突，请检查其他站点")
+        if running:
+            call("systemctl", "reload", "nginx")
+            time.sleep(1)
         yield
     except BaseException:
         S.clear()
         S.update(previous)
         restore(CDN_CONF, backup)
-        call("systemctl", "reload", "nginx", check=False)
+        if running:
+            call("systemctl", "reload", "nginx", check=False)
         raise
 
 
@@ -783,7 +804,8 @@ def cdn_verify(n):
 
 def cdn_change(new):
     cdn_check_files()
-    require(active("xray") and active("nginx"), "请先恢复 Xray 和 Nginx")
+    if new:
+        require(active("xray") and active("nginx"), "请先恢复 Xray 和 Nginx")
     data = json.loads(XR.read_text())
     ins = data["inbounds"]
     old = S.get("cdn")
@@ -794,12 +816,12 @@ def cdn_change(new):
     if new:
         ins.append(cdn_inbound(new))
     if old and new:
-        apply_xray(data, dict(cdn=new), lambda: cdn_verify(new))
+        apply_xray(data, dict(cdn=new))
         return
     record = dict(new or old)
     with cdn_site(record, bool(new)):
         changes = dict(cdn=record if new else None, cdnPending=None if new else record)
-        apply_xray(data, changes, (lambda: cdn_verify(record)) if new else None)
+        apply_xray(data, changes)
 
 
 def cdn_acme_conf(d):

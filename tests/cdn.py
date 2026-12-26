@@ -137,6 +137,54 @@ class CDN(unittest.TestCase):
             m.cdn_discard()
         self.assertEqual(m.CDN_CONF.read_text(), "edited")
 
+    def test_remove_stopped_services(self):
+        m.cdn_prepare()
+        m.cdn_activate()
+        m.active.return_value = False
+        self.cmd.reset_mock()
+        m.cdn_change(None)
+        m.cdn_discard()
+        self.assertFalse(m.cdn_record())
+        self.assertEqual(json.loads(m.XR.read_text()), self.base)
+        self.assertFalse(any(c.args[0] == "systemctl" for c in self.cmd.call_args_list))
+
+    def test_strategy_rollback_if_cdn_verification_fails(self):
+        m.cdn_prepare()
+        m.cdn_activate()
+        before = m.XR.read_bytes()
+        m.cdn_listens.return_value = False
+        with patch.object(m, "menu", return_value=1), self.assertRaisesRegex(ValueError, "备用入口"):
+            m.strategy_menu()
+        self.assertEqual(m.XR.read_bytes(), before)
+        self.assertEqual(m.S["strategy"], "ForceIPv4")
+        self.assertEqual(m.S, json.loads(core.STATE.read_text()))
+
+    def test_conflicting_nginx_name(self):
+        def conflict(*args, **kwargs):
+            if args == ("nginx", "-t"):
+                return subprocess.CompletedProcess(args, 0, "", 'conflicting server name "edge.example.org"')
+            return self.command(*args, **kwargs)
+
+        self.cmd.side_effect = conflict
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            m.cdn_prepare()
+        self.assertFalse(m.cdn_record() or m.CDN_CONF.exists())
+
+    def test_reconfigure_protects_reality_before_changes(self):
+        m.cdn_prepare()
+        m.S["xrayHash"] = "test"
+        with (patch.object(m, "enable") as ufw, patch.object(m, "account") as account,
+              patch.object(m, "node_form", return_value=None)):
+            with self.assertRaisesRegex(ValueError, "备用入口"):
+                m.nodes("h")
+            ufw.assert_not_called()
+            account.assert_not_called()
+        m.ask.side_effect = ["name", "edited"]
+        with patch.object(m, "yes", side_effect=[core.Back(), True]):
+            result = m.node_form("v")
+        self.assertEqual((result["v"]["name"], result["v"]["port"]), ("edited", 443))
+        m.chooseport.assert_called_once()
+
     def test_existing_certificate(self):
         path = m.cdn_acme_conf("edge.example.org")
         path.parent.mkdir(parents=True)

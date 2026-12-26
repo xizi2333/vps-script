@@ -98,6 +98,48 @@ class Maintenance(unittest.TestCase):
             m.rollback_manager(self.base)
             self.assertEqual((self.base / "current").resolve().name, "build." + target)
 
+    def test_rollback_requires_compatible_manager(self):
+        for name, version in (("current", "1.3.1"), ("previous", "1.2.0")):
+            path = self.base / ("build." + name)
+            path.mkdir()
+            (path / "xizi.sh").touch()
+            (path / "VERSION").write_text(version)
+            (self.base / name).symlink_to(path)
+        for key in ("cdnPending", "cdn"):
+            with patch.dict(m.S, {key: {"host": "edge.example.org"}}):
+                with self.assertRaisesRegex(ValueError, "备用入口"):
+                    m.rollback_manager(self.base)
+                self.assertEqual((self.base / "current").resolve().name, "build.current")
+        (self.base / "previous" / "VERSION").write_text("1.3.0")
+        m.S["cdn"] = {"host": "edge.example.org"}
+        m.rollback_manager(self.base)
+        self.assertEqual((self.base / "current").resolve().name, "build.previous")
+
+    def test_update_reverts_when_cdn_listener_fails(self):
+        exe = m.BIN / "xray"
+        exe.write_bytes(b"old")
+        m.S.update(xrayHash=m.digest(exe), xrayVersion="old", cdn={"host": "edge.example.org"})
+        old = m.S.copy()
+
+        def replace(*args, **kwargs):
+            exe.write_bytes(b"new")
+            m.S.update(xrayHash=m.digest(exe), xrayVersion="new")
+
+        with (
+            patch.object(m, "release", return_value={"tag_name": "new"}),
+            patch.object(m, "ask", return_value="latest"),
+            patch.object(m, "binary", side_effect=replace),
+            patch.object(m, "active", return_value=True),
+            patch.object(m, "cdn_verify", side_effect=ValueError("listener")),
+            patch.object(m.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(ValueError, "listener"):
+                m.updatebin("xray")
+        self.assertEqual(exe.read_bytes(), b"old")
+        self.assertEqual(m.S, old)
+        self.assertEqual(sum(item.args == ("systemctl", "restart", "xray")
+                             for item in m.call.call_args_list), 2)
+
     def test_versions_and_nginx(self):
         m.S.update(mtgVersion="v2.2.8", **{"beszel-agentVersion": "v0.1.0"})
         with patch.object(m, "release", side_effect=[OSError(), {"tag_name": "v0.2.0"},
