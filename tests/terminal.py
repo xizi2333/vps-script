@@ -7,6 +7,7 @@ source ./xizi.sh
 choose one Main {1..14} || exit 2
 echo result=$RESULT
 python3 -B -c 'from manager import page, manage, S; S["xrayHash"]="fake"; page(manage); print("done")'
+python3 -B -c 'from services import S,after_cdn_switch; S.update(domain="main.example.org",cdn=dict(host="edge.example.org",name="CDN")); after_cdn_switch(); print("guide-done")'
 choose one Main a b && exit 3
 finish_menu
 echo shell-ready
@@ -38,6 +39,15 @@ try:
         expect(" > ")
         os.write(master, keys)
     expect("done")
+    expect("Cloudflare 控制台设置")
+    expect("Full (strict)")
+    for label, keys in [("绕过缓存", b"4\r"), ("客户端复测说明", b"7\r"),
+                        ("服务器未保存", b"n\r"), ("客户端复测说明", b"0\r"),
+                        ("Cloudflare 控制台设置", b"0\r")]:
+        expect(label)
+        expect(" > ")
+        os.write(master, keys)
+    expect("guide-done")
     expect("选择 > ")
     os.write(master, b"0\r")
     expect("\x1b[2J\x1b[Hshell-ready")

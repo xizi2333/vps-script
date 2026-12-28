@@ -1,11 +1,12 @@
 """离线验证备用入口的生成、安装、故障恢复和移除。"""
 import json
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 import urllib.parse
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import core
 import services as m
 import manager
+
+
+class DNS(unittest.TestCase):
+    def run_dns(self, answers, choices, resolved=True, flush=True):
+        responses = [a if isinstance(a, Exception) else [(0, 0, 0, "", (ip, 0)) for ip in a]
+                     for a in answers]
+        output = io.StringIO()
+        with (patch.object(m, "out", return_value="dev eth0 src 1.1.1.1"),
+              patch.object(m, "ask", side_effect=choices) as ask,
+              patch.object(m.socket, "getaddrinfo", side_effect=responses) as lookup,
+              patch.object(m.shutil, "which", return_value="resolvectl"),
+              patch.object(m, "active", return_value=resolved),
+              patch.object(m, "ok", return_value=flush) as clear,
+              patch.object(m, "cf_networks", return_value=[m.ipaddress.ip_network(net) for net in
+                           ("192.0.2.0/24", "2001:db8::/32")]) as ranges,
+              redirect_stdout(output)):
+            m.dns("edge.example.org")
+        self.assertEqual(lookup.call_count, len(answers))
+        self.assertLessEqual(ranges.call_count, 1)
+        return output.getvalue(), clear, ask
+
+    def test_cached_cloudflare(self):
+        stale = ["192.0.2.3", "2001:db8::5"]
+        output, clear, _ = self.run_dns([stale, stale, ["1.1.1.1"]], ["", "", "1"])
+        self.assertIn("检测到 Cloudflare", output)
+        self.assertNotIn("额外的 IPv6", output)
+        clear.assert_called_once_with("resolvectl", "flush-caches")
+
+    def test_retry_unresolved_and_mixed(self):
+        output, clear, prompt = self.run_dns([m.socket.gaierror(), ["198.51.100.1", "::1"],
+                                             ["1.1.1.1", "::1"], ["1.1.1.1"]], ["", "", "", ""], False)
+        for msg in ["未解析到地址", "A 记录与目标不符", "额外的 IPv6"]:
+            self.assertIn(msg, output)
+        self.assertNotIn("清理整机", str(prompt.call_args_list))
+        clear.assert_not_called()
+
+    def test_failed_flush(self):
+        output, clear, _ = self.run_dns([["::1"], ["1.1.1.1"]], ["", "1"], flush=False)
+        self.assertIn("清理缓存失败", output)
+        clear.assert_called_once()
+
+    def test_ranges_optional(self):
+        with patch.object(m, "call") as cmd:
+            for data in ["invalid", "null", '{"success":false}', '{"success":true,"result":{}}']:
+                cmd.return_value = subprocess.CompletedProcess([], 0, data)
+                self.assertEqual(m.cf_networks(), [])
+            data = json.dumps(dict(success=True, result=dict(ipv4_cidrs=["192.0.2.0/24"],
+                                                              ipv6_cidrs=["2001:db8::/32"])))
+            cmd.return_value = subprocess.CompletedProcess([], 0, data)
+            self.assertEqual([n.version for n in m.cf_networks()], [4, 6])
 
 
 class Probe(unittest.TestCase):
@@ -49,6 +100,7 @@ class CDN(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(patch.object(sys.stdin, "isatty", return_value=False))
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.multiple(m, XR=root / "config.json", CDN_CONF=root / "cdn.conf",
                                            BACK=root / "back", CONF=root / "main.conf", CERT=root / "main",
@@ -108,6 +160,43 @@ class CDN(unittest.TestCase):
         m.out.side_effect = lambda *args: "inactive" if args[0] == "systemctl" else ""
         m.save()
         self.cmd.reset_mock()
+
+    def test_switch_guide(self):
+        output = io.StringIO()
+        with (patch.object(sys.stdin, "isatty", return_value=True), redirect_stdout(output),
+              patch.object(m, "menu", side_effect=[1, core.LeaveMenu(), core.LeaveMenu()])):
+            self.setup_move()
+            m.move_domain("fresh.example.net", True)
+        for text in ["橙云", "Full (strict)", "绕过缓存", "HTTP-01", "边缘 HTTPS 与 CF-Ray",
+                     'http.host eq "edge.example.org"', 'http.host eq "fresh.example.net"']:
+            self.assertIn(text, output.getvalue())
+        self.assertNotIn("vless://", output.getvalue())
+        self.assertEqual(m.S["domainMove"]["phase"], "trial")
+        with patch.object(m, "menu", return_value=6), patch.object(m, "edge_menu") as edges:
+            m.move_menu()
+            edges.assert_called_once()
+
+    def test_client_only_retest(self):
+        m.cdn_prepare()
+        m.cdn_activate()
+        output = io.StringIO()
+        before = core.STATE.read_bytes()
+        with patch.object(m, "menu", return_value=7), patch.object(m, "yes", return_value=False), redirect_stdout(output):
+            m.edge_menu()
+            self.assertIn("服务器未保存", output.getvalue())
+            m.edge_retest(dict(m.S["cdn"], edges=["192.0.2.1", "192.0.2.2"]))
+        self.assertIn("192.0.2.1,192.0.2.2", output.getvalue())
+        self.assertNotIn("vless://", output.getvalue())
+        self.assertEqual(before, core.STATE.read_bytes())
+
+    def test_edge_recheck(self):
+        m.cdn_probe.side_effect = [True, False, True]
+        with (patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(m.shutil, "which", return_value="resolvectl"),
+              patch.object(m, "yes", return_value=True), patch.object(m, "ok", return_value=True) as clear):
+            m.cdn_diagnostics(dict(host="edge.example.org"))
+            clear.assert_called_once_with("resolvectl", "flush-caches")
+            self.assertEqual(m.cdn_probe.call_count, 3)
 
     def test_both_moves(self):
         self.setup_move()

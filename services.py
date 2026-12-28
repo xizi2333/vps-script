@@ -23,21 +23,73 @@ def domain(v):
     return v
 
 
+def cf_networks(timeout="4"):
+    result = call("curl", "-q", "-fsS", "--max-time", timeout, "--max-filesize", "65536",
+                  "https://api.cloudflare.com/client/v4/ips", capture=True, check=False)
+    if result.returncode:
+        return []
+    try:
+        data = json.loads(result.stdout)
+        ranges = data["result"]
+        if data["success"] is True:
+            return [ipaddress.ip_network(net) for net in ranges["ipv4_cidrs"] + ranges.get("ipv6_cidrs", [])]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return []
+
+
+def dns_problem(ips, expected, networks):
+    extra = {ipaddress.ip_address(addr) for addr in ips - {expected}}
+    proxies = {addr for addr in extra if any(addr in net for net in networks)}
+    if proxies:
+        print("检测到 Cloudflare 地址。请检查同名记录是否都为灰云。刚关闭橙云时可能仍有旧缓存。")
+        print("代理返回的 IPv6 不一定是手动设置的 AAAA，无需关闭系统 IPv6。")
+    if any(addr.version == 4 for addr in extra - proxies):
+        print("A 记录与目标不符或有多个地址，请核对公网 IPv4 和权威 DNS。")
+    if any(addr.version == 6 for addr in extra - proxies):
+        print("发现额外的 IPv6 解析，请核查 AAAA 记录及缓存。")
+    if expected not in ips:
+        print("尚未解析到目标 IPv4", expected)
+    if extra and not networks:
+        print("未获取到 Cloudflare 官方地址范围，无法判断是否为代理地址。")
+
+
 def dns(d):
     ip = out("ip", "-4", "route", "get", "1.1.1.1").split("src ")[1].split()[0]
     if not ipaddress.ip_address(ip).is_global:
         ip = str(ipaddress.IPv4Address(ask("请从云控制台填写公网 IPv4（本机为内网）")))
     print(f"请在 DNS 控制台添加 A 记录 {d} → {ip}，仅 DNS，关闭 CDN。云防火墙放行 TCP 80、443。")
+    networks = None
+    require(ask("回车查询，0 稍后继续") != "0", "暂缓")
     while True:
-        require(ask("回车查询，0 稍后继续") != "0", "暂缓")
         try:
             ips = {r[4][0] for r in socket.getaddrinfo(d, None)}
-            print("本地解析", ips)
-            if ips == {ip}:
-                return
-            print("请检查 A 和 AAAA 记录，首版网站只监听 IPv4")
         except socket.gaierror:
-            print("解析尚未成功")
+            ips = set()
+        print("本地解析", ", ".join(sorted(ips)) or "暂无结果")
+        if ips == {ip}:
+            return
+        if ips:
+            if networks is None:
+                networks = cf_networks()
+            dns_problem(ips, ip, networks)
+        else:
+            print("未解析到地址，可能尚未生效或解析器暂时不可用。")
+        print("连续回车可能命中相同缓存。上游缓存需等待 TTL 到期。")
+        can_flush = shutil.which("resolvectl") and active("systemd-resolved")
+        prompt_text = "回车重查，" + ("1 清理整机 DNS 缓存后重查，" if can_flush else "") + "0 稍后继续"
+        while True:
+            choice = ask(prompt_text)
+            require(choice != "0", "暂缓")
+            if not choice:
+                break
+            if choice == "1" and can_flush:
+                if ok("resolvectl", "flush-caches"):
+                    print("已清理本机 systemd-resolved 缓存，正在重新查询。")
+                else:
+                    print("清理缓存失败，仍按原 DNS 设置重新查询。")
+                break
+            print("请选择列出的操作")
 
 
 def templates():
@@ -888,8 +940,7 @@ def cdn_activate():
          "nginx -t && systemctl reload nginx", capture=True)
     (directory / "privkey.pem").chmod(0o600)
     cdn_change(n)
-    print("源站已启用。仅将备用域名改为已代理，使用 Full (strict)，为该主机绕过缓存。")
-    print("待边缘证书生效后检查入口，再复制链接。")
+    after_cdn_switch()
 
 
 def cdn_discard():
@@ -910,14 +961,10 @@ def edge_addresses(raw):
     curl = ("curl", "-q", "-fsS", "--max-time", "10", "--max-filesize", "65536")
     result = call(*curl, "https://www.cloudflare.com/ips-v4", capture=True, check=False)
     if result.returncode == 0:
-        lines = result.stdout.split()
+        ranges = [ipaddress.IPv4Network(line) for line in result.stdout.split()]
     else:
-        result = call(*curl, "https://api.cloudflare.com/client/v4/ips", capture=True, check=False)
-        require(result.returncode == 0, "无法获取 Cloudflare 官方 IPv4 范围，请稍后重试")
-        data = json.loads(result.stdout)
-        require(data.get("success") is True, "Cloudflare 范围接口异常")
-        lines = data.get("result", {}).get("ipv4_cidrs", [])
-    ranges = [ipaddress.IPv4Network(line) for line in lines]
+        ranges = [net for net in cf_networks("10") if net.version == 4]
+    require(ranges, "无法获取 Cloudflare 官方 IPv4 范围，请稍后重试")
     for addr in addresses:
         require(addr.is_global and not addr.is_multicast and any(addr in net for net in ranges),
                 f"{addr} 不在 Cloudflare 公网 IPv4 范围内")
@@ -930,6 +977,20 @@ def edge_links(n):
         yield link("c", dict(n, name=f"{prefix}-{i:02d}"), n["host"], edge=ipaddress.IPv4Address(addr))
 
 
+def edge_retest(n):
+    saved = n.get("edges", [])
+    if saved:
+        print("服务器已保存的候选 IPv4（不代表已通过测试）")
+        print(",".join(saved))
+    else:
+        print("服务器未保存优选 IPv4。可直接用域名节点，客户端单独修改的地址不会同步到服务器。")
+    print("可选复测：在 Windows cf-optimizer 中粘贴当前域名节点，选择 Xray 和实际网卡。")
+    print("粘贴已有 IP 或在线获取，测试通过后可直接复制到 v2rayN。无需在 VPS 保存。")
+    print("只在客户端替换地址时，Host 和 SNI 均应为", n["host"])
+    if yes("显示当前域名节点链接（含凭据）？"):
+        print(link("c", n, n["host"]))
+
+
 def edge_menu():
     n = S["cdn"]
     old = n.get("edges", [])
@@ -937,7 +998,9 @@ def edge_menu():
     for i, addr in enumerate(old, 1):
         print(f"{i:2}. {addr}")
     action = menu("查看已保存的优选链接", "临时生成链接", "追加地址", "替换地址及前缀",
-                  "删除指定地址", "清空优选地址")
+                  "删除指定地址", "清空优选地址", "客户端复测说明与候选 IP")
+    if action == 7:
+        return edge_retest(n)
     if action == 1:
         require(old, "尚未保存优选地址")
         print("\n".join(edge_links(n)))
@@ -974,6 +1037,56 @@ def edge_menu():
     S["cdn"] = updated
     save()
     print("已保存。菜单 7 → 2 可重新导出全部链接。")
+
+
+def cdn_checklist(n):
+    print("\n========== Cloudflare 控制台设置 ==========")
+    print("源站已启用。请在备用域名所属区域完成以下设置。")
+    print("1. 仅将", n["host"], "切到已代理（橙云）。主域名", S["domain"], "保持仅 DNS（灰云）。")
+    print("2. 为备用主机启用 Full (strict)（完全严格），注意同区域其他站点。")
+    print('3. 缓存规则选择绕过缓存，匹配 (http.host eq "' + n["host"] + '")')
+    print("4. 保持 HTTP-01 验证路径可达，等待边缘证书生效，再测试客户端。")
+    print("服务器无法核实控制台的加密模式、缓存规则或客户端连接。优选 IP 可选。")
+    print("==========================================")
+
+
+def cdn_diagnostics(n):
+    origin = cdn_probe(n)
+    edge = cdn_probe(n, True)
+    print("本机 443 回源", "正常" if origin else "失败")
+    print("边缘 HTTPS 与 CF-Ray", "通过" if edge else "未确认")
+    if not edge:
+        print("请核对橙云和边缘证书，刚切换时可等待 DNS 缓存过期后重试。")
+        if (sys.stdin.isatty() and shutil.which("resolvectl") and active("systemd-resolved")
+                and yes("清理整机 DNS 缓存并重查边缘？")):
+            if ok("resolvectl", "flush-caches"):
+                print("边缘 HTTPS 与 CF-Ray", "通过" if cdn_probe(n, True) else "未确认")
+            else:
+                print("清理本机缓存失败，稍后可重试。")
+    print("请在实际使用的网络验证 XHTTP。以上检查不代表客户端已通过。")
+
+
+def cdn_guide():
+    n = S["cdn"]
+    cdn_checklist(n)
+    print("输入 0 返回，稍后可从迁移菜单或 7 → 6 → 6 重新打开。")
+    i = menu("检查回源和 Cloudflare 边缘 HTTPS", "查看域名节点链接（含凭据）",
+             "导出全部链接", "优选 IPv4 管理与客户端复测（可选）")
+    if i == 1:
+        cdn_diagnostics(n)
+    elif i == 2:
+        print(link("c", n, n["host"]))
+    elif i == 3:
+        export_links()
+    elif i == 4:
+        page(edge_menu)
+
+
+def after_cdn_switch():
+    if sys.stdin.isatty():
+        page(cdn_guide)
+    else:
+        cdn_checklist(S["cdn"])
 
 
 @contextmanager
@@ -1172,7 +1285,9 @@ def move_domain(d, cf):
             raise
     print("已切换，等待客户端验证。菜单 6 或 7 可导出、确认或回退。")
     if cf:
-        print("请将新备用域名切为已代理，设置 Full (strict)、绕过缓存并保持 HTTP-01 可达。")
+        after_cdn_switch()
+        if sys.stdin.isatty():
+            return
     if S.get("nodes") and yes("现在导出全部新链接到 /root/xizi-links.txt？"):
         export_links()
 
@@ -1186,6 +1301,9 @@ def move_menu():
             move_restore(m)
         return
     choices = ["确认完成并清理迁移备份", "回退到原域名"]
+    if m["cf"]:
+        print("请核对橙云、Full (strict) 和绕过缓存，测试新域名节点后再确认。")
+        choices.extend(["Cloudflare 设置指引与边缘检查", "优选 IPv4 管理与客户端复测（可选）"])
     if S.get("nodes"):
         i = menu("查看新链接", "导出全部新链接", *choices)
     else:
@@ -1204,13 +1322,20 @@ def move_menu():
     elif i == 3:
         move_verify(m)
         require(active("xizi-acme.timer") and cdn_acme_conf(m["new"]).is_file(), "请先检查新证书续期任务")
-        confirm("已通过客户端验证，结束迁移并删除此次回退备份")
+        confirm(("已核对橙云、Full (strict)、绕过缓存并通过客户端验证" if m["cf"] else "已通过客户端验证")
+                + "，结束迁移并删除此次回退备份")
         move_finish(m)
         print("迁移完成，旧域名已停止续期。可按需清理旧 DNS。")
+        if m["cf"]:
+            print("可选复测和管理优选地址请进入 7 → 6 → 4。仅在客户端修改的地址无需同步。")
     elif i == 4:
         confirm("恢复原域名和续期配置，已有连接将中断")
         with renewal_pause():
             move_restore(m)
+    elif i == 5:
+        page(cdn_guide)
+    elif i == 6:
+        page(edge_menu)
 
 
 def cdn_menu():
@@ -1233,13 +1358,12 @@ def cdn_menu():
     else:
         print(n["name"], n["host"], "TCP 443 → 127.0.0.1:" + str(n["port"]))
         i = menu("查看 v2rayN 链接", "检查回源和 Cloudflare 边缘 HTTPS", "移除备用入口",
-                 f"优选 IPv4 与批量链接（已保存 {len(n.get('edges', []))} 个）", "更换备用域名")
+                 f"优选 IPv4 与批量链接（服务器已保存 {len(n.get('edges', []))} 个）", "更换备用域名",
+                 "Cloudflare 设置指引与边缘检查")
         if i == 1:
             print(link("c", n, n["host"]))
         elif i == 2:
-            print("本机 443 回源", "正常" if cdn_probe(n) else "失败")
-            print("边缘 HTTPS 与 CF-Ray", "正常" if cdn_probe(n, True) else "未确认")
-            print("请在客户端验证 XHTTP 实际通信。")
+            cdn_diagnostics(n)
         elif i == 3:
             confirm("移除备用入口并停止该域名续期，Xray 会重启")
             cdn_change(None)
@@ -1248,3 +1372,5 @@ def cdn_menu():
             page(edge_menu)
         elif i == 5:
             move_domain(domain(ask("新备用域名")), True)
+        elif i == 6:
+            page(cdn_guide)
