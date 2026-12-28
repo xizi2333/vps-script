@@ -176,10 +176,13 @@ fi
 
 
 def web(local=None):
+    require(not S.get("domainMove"), "请先完成域名迁移")
     d = domain(ask("主域名", S.get("domain", "")))
     require(d != cdn_record().get("host"), "备用域名不能作为主域名")
-    dns(d)
     prev = S.get("domain")
+    if prev and prev != d:
+        return move_domain(d, False)
+    dns(d)
     require(not CONF.exists() or S.get("web"), "已有 Nginx 配置")
     if not S.get("web"):
         require(
@@ -212,8 +215,6 @@ def web(local=None):
     rule("https", S["public"])
     if not prev:
         applyweb(nginx(d, False))
-    elif prev != d:
-        applyweb(nginx(prev, True, local) + nginx(d, False))
     if not ACME.exists():
         with tempfile.TemporaryDirectory() as td:
             p = P(td) / "acme.tar.gz"
@@ -260,10 +261,6 @@ def web(local=None):
     applyweb(nginx(d, True, local))
     S["domain"] = d
     save()
-    if prev and prev != d:
-        call(ACME, "--remove", "-d", prev, "--ecc")
-        if S.get("nodes"):
-            deploy(S["nodes"])
     testweb()
 
 
@@ -284,6 +281,8 @@ def testweb():
 
 
 def website():
+    if S.get("domainMove"):
+        return move_menu()
     print(S.get("domain", "未安装"), S.get("theme", ""))
     i = menu("安装或更换主域名", "检查解析", "更换网站", "证书详情", "续期日志", "执行续期检查", "HTTPS 验收", "网站日志", "备份网站")
     if i == 1:
@@ -325,6 +324,7 @@ def with_strategy(data, strategy):
 
 
 def strategy_menu():
+    require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
     require(S.get("nodes") and XR.is_file() and digest(XR) == S.get("xrhash"), "需要未被修改的托管 Xray")
     current = S.get("strategy", "AsIs")
     print("当前策略", STRATEGIES[current], "。优先仅指域名解析顺序，不保证连接失败后切换。")
@@ -562,6 +562,7 @@ def credentials(k):
 
 
 def nodes(keys=None):
+    require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
     if keys is None:
         i = menu("仅 VLESS", "仅 HY2", "两者")
         require(i, "取消")
@@ -645,6 +646,8 @@ def node_form(keys):
 
 
 def xmenu():
+    if S.get("domainMove"):
+        return move_menu()
     ns = S["nodes"]
     for k, n in ns.items():
         print(k, n["name"], n["port"], n.get("hop", ""))
@@ -661,10 +664,7 @@ def xmenu():
     if i == 5:
         nodes()
     if i == 2:
-        links = [link(k, n, S["domain"]) for k, n in entries.items()]
-        if "c" in entries:
-            links.extend(edge_links(entries["c"]))
-        write("/root/xizi-links.txt", "\n".join(links) + "\n")
+        export_links()
     if i in (1, 3, 4):
         k = ask("协议 " + " 或 ".join(entries), next(iter(ns)))
         require(k in entries, "没有此节点")
@@ -686,6 +686,18 @@ def xmenu():
 
 CDN_CONF = P("/etc/nginx/conf.d/zz-xizi-cdn.conf")
 CDN_CERT = P("/etc/ssl/xizi-cdn")
+
+
+def export_links():
+    links = [link(k, n, S["domain"]) for k, n in S.get("nodes", {}).items()]
+    if S.get("cdn"):
+        links.append(link("c", S["cdn"], S["domain"]))
+        links.extend(edge_links(S["cdn"]))
+    require(links, "尚未部署节点")
+    write("/root/xizi-links.txt", "\n".join(links) + "\n")
+    print("已导出到 /root/xizi-links.txt（含凭据，仅 root 可读）")
+
+
 CDN_TAG = "xizi-xhttp"
 
 
@@ -964,7 +976,246 @@ def edge_menu():
     print("已保存。菜单 7 → 2 可重新导出全部链接。")
 
 
+@contextmanager
+def renewal_pause():
+    # The ACME timer is independent of the interactive manager lock.
+    call("systemctl", "stop", "xizi-acme.timer")
+    try:
+        require(out("systemctl", "show", "xizi-acme.service", "-p", "ActiveState", "--value")
+                in ("inactive", "failed"), "续期检查仍在执行，请稍后再试")
+        yield
+    finally:
+        call("systemctl", "start", "xizi-acme.timer")
+
+
+def move_files(m):
+    paths = [CDN_CONF if m["cf"] else CONF]
+    if not m["cf"]:
+        paths.extend([CERT / "privkey.pem", CERT / "fullchain.pem"])
+    if S.get("nodes"):
+        paths.append(XR)
+    return paths
+
+
+def move_backup(m):
+    require(re.fullmatch(r"domain-[a-z0-9_]+", m["backup"]), "迁移备份路径异常")
+    return BACK / m["backup"]
+
+
+def move_finish(m):
+    S.pop("domainMove")
+    try:
+        save()
+    except BaseException:
+        S["domainMove"] = m
+        raise
+    shutil.rmtree(move_backup(m))
+
+
+def stop_renewal(d):
+    if cdn_acme_conf(d).is_file():
+        call(ACME, "--remove", "-d", d, "--ecc", capture=True)
+        require(not cdn_acme_conf(d).exists(), "未能停止该域名续期")
+
+
+def move_restore(m):
+    folder = move_backup(m)
+    paths = move_files(m)
+    require(all((folder / p.name).is_file() for p in paths), "迁移备份不完整")
+    if m["phase"] == "trial":
+        require(digest(paths[0]) == m["siteHash"], "站点已被外部修改，停止回退")
+        if S.get("nodes"):
+            require(digest(XR) == S["xrhash"], "Xray 已被外部修改，停止回退")
+    m["phase"] = "rollback"
+    save()
+    stop_renewal(m["new"])
+    conf = cdn_acme_conf(m["old"])
+    if (folder / "renewal").exists() and not conf.exists():
+        restore(conf, folder / "renewal")
+    for p in paths:
+        restore(p, folder / p.name)
+    if m["cf"]:
+        S["cdn"] = dict(S["cdn"], host=m["old"], confHash=digest(CDN_CONF))
+    else:
+        S["domain"] = m["old"]
+    call("nginx", "-t")
+    call("systemctl", "reload", "nginx")
+    if S.get("nodes"):
+        S["xrhash"] = digest(XR)
+        if m.get("switching"):
+            call("systemctl", "restart", "xray")
+            time.sleep(2)
+            require(active("xray"), "回退后 Xray 未运行，请检查日志")
+    move_finish(m)
+    print("已恢复原配置。旧 DNS 或证书失效时仍需更换域名。请重新导出链接。")
+
+
+def move_verify(m):
+    if S.get("nodes"):
+        require(active("xray") and digest(XR) == S["xrhash"], "Xray 未运行或配置被修改")
+    if m["phase"] == "trial":
+        require(digest(move_files(m)[0]) == m["siteHash"], "站点配置已被外部修改")
+    if m["cf"]:
+        require(cdn_listens(S["cdn"]) and cdn_probe(S["cdn"]), "新备用入口验收失败")
+    else:
+        testweb()
+        if S.get("nodes", {}).get("v", {}).get("port") == 443:
+            require(cdn_probe(dict(host=m["new"])), "新主站 443 验收失败")
+
+
+def move_apply(m):
+    d = m["new"]
+    site = move_files(m)[0]
+    record = dict(S["cdn"], host=d) if m["cf"] else None
+    challenge = cdn_nginx(record, False) if record else nginx(d, False)
+    write(site, site.read_text() + "\n" + challenge, 0o644)
+    check = call("nginx", "-t", capture=True)
+    require(f'conflicting server name "{d}"' not in check.stderr.lower(), "新域名已有站点")
+    call("systemctl", "reload", "nginx")
+    result = call(ACME, "--issue", "--server", "letsencrypt", "-w", WEB,
+                  "-d", d, "--keylength", "ec-384", check=False, capture=True)
+    require(result.returncode in (0, 2) and cdn_acme_conf(d).is_file(),
+            "新证书签发失败，请检查 DNS 和 TCP 80")
+    directory = CDN_CERT / d if record else CERT
+    reloadcmd = "nginx -t && systemctl reload nginx" if record else "/usr/local/sbin/xizi-cert-load"
+    m["switching"] = True
+    save()
+    # Only one ACME entry may target the shared main certificate files.
+    stop_renewal(m["old"])
+    call(ACME, "--install-cert", "--ecc", "-d", d, "--key-file", directory / "privkey.pem",
+         "--fullchain-file", directory / "fullchain.pem", "--reloadcmd", reloadcmd, capture=True)
+    if record:
+        (directory / "privkey.pem").chmod(0o600)
+        write(site, cdn_nginx(record, True), 0o644)
+        record["confHash"] = digest(site)
+        S["cdn"] = record
+    else:
+        write(site, nginx(d, True, "v" in S.get("nodes", {})), 0o644)
+        S["domain"] = d
+    call("nginx", "-t")
+    call("systemctl", "reload", "nginx")
+    time.sleep(1)
+    if S.get("nodes"):
+        data = json.loads(XR.read_text())
+        if record:
+            targets = [i for i in data["inbounds"] if i.get("tag") == CDN_TAG]
+            require(len(targets) == 1, "备用入站异常")
+            targets[0]["streamSettings"]["xhttpSettings"]["host"] = d
+        elif "v" in S["nodes"]:
+            targets = [i for i in data["inbounds"] if i.get("streamSettings", {}).get("security") == "reality"]
+            require(len(targets) == 1, "Reality 入站异常")
+            targets[0]["streamSettings"]["realitySettings"]["serverNames"] = [d]
+        candidate = candidate_path(XR)
+        try:
+            write(candidate, json.dumps(data, indent=2), 0o640, "xray")
+            call("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", candidate, capture=True)
+            candidate.replace(XR)
+        finally:
+            candidate.unlink(missing_ok=True)
+        call("systemctl", "restart", "xray")
+        time.sleep(2)
+        require(active("xray"), "Xray 启动失败")
+        S["xrhash"] = digest(XR)
+    move_verify(m)
+    m.update(phase="trial", siteHash=digest(site))
+    save()
+
+
+def move_domain(d, cf):
+    require(not S.get("domainMove") and not S.get("cdnPending"), "请先完成现有域名操作")
+    require(S.get("web") and active("nginx") and active("xizi-acme.timer"), "请先恢复网站与续期定时器")
+    require(d == domain(d) and not re.fullmatch(r"[0-9.]+", d)
+            and d not in (S["domain"], cdn_record().get("host")), "请使用不同的新域名")
+    if S.get("nodes"):
+        cdn_check_files()
+        require(active("xray"), "请先启动 Xray")
+    old = S["cdn"]["host"] if cf else S["domain"]
+    m = dict(old=old, new=d, cf=cf, phase="preparing")
+    paths = move_files(m)
+    require(all(p.is_file() and not p.is_symlink() for p in paths), "托管文件不完整或含符号链接")
+    require(paths[0].read_text().startswith("# xizi\n"), "站点未托管")
+    new_conf = cdn_acme_conf(d)
+    require(not new_conf.parent.is_symlink() and not new_conf.is_symlink()
+            and not new_conf.exists() and not (ACME.parent / d / (d + ".conf")).exists(),
+            "新域名已有 ACME 配置，不能接管")
+    require(not any(d in names.lower().split() for names in
+                    re.findall(r"\bserver_name\s+([^;]+);", out("nginx", "-T"))), "新域名已有站点")
+    dns(d)
+    confirm(f"{old} → {d}，签发新证书并切换。Xray 连接将短暂中断，请保留 SSH 和旧 DNS")
+    with renewal_pause():
+        require(not new_conf.exists() and not new_conf.is_symlink(), "新域名已有续期配置")
+        if cf:
+            directory = CDN_CERT / d
+            require(not CDN_CERT.is_symlink() and not directory.is_symlink()
+                    and (not directory.exists() or d in S.get("cdnCertificates", []))
+                    and all(not (directory / f).is_symlink() for f in ("privkey.pem", "fullchain.pem")),
+                    "证书目录异常或未托管")
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            S["cdnCertificates"] = sorted(set(S.get("cdnCertificates", [])) | {d})
+        folder = P(tempfile.mkdtemp(prefix="domain-", dir=BACK))
+        m["backup"] = folder.name
+        try:
+            for p in paths:
+                restore(folder / p.name, p)
+            if cdn_acme_conf(old).is_file():
+                restore(folder / "renewal", cdn_acme_conf(old))
+            S["domainMove"] = m
+            save()
+        except BaseException:
+            S.pop("domainMove", None)
+            shutil.rmtree(folder)
+            raise
+        try:
+            move_apply(m)
+        except BaseException:
+            move_restore(m)
+            raise
+    print("已切换，等待客户端验证。菜单 6 或 7 可导出、确认或回退。")
+    if cf:
+        print("请将新备用域名切为已代理，设置 Full (strict)、绕过缓存并保持 HTTP-01 可达。")
+    if S.get("nodes") and yes("现在导出全部新链接到 /root/xizi-links.txt？"):
+        export_links()
+
+
+def move_menu():
+    m = S["domainMove"]
+    print("备用域名" if m["cf"] else "主域名", m["old"], "→", m["new"])
+    if m["phase"] != "trial":
+        confirm("上次切换未完成，恢复原配置")
+        with renewal_pause():
+            move_restore(m)
+        return
+    choices = ["确认完成并清理迁移备份", "回退到原域名"]
+    if S.get("nodes"):
+        i = menu("查看新链接", "导出全部新链接", *choices)
+    else:
+        i = menu(*choices)
+        if not i:
+            return
+        i += 2
+    if i == 1:
+        for k, n in S.get("nodes", {}).items():
+            print(link(k, n, S["domain"]))
+        if S.get("cdn"):
+            print(link("c", S["cdn"], S["domain"]))
+            print("\n".join(edge_links(S["cdn"])))
+    elif i == 2:
+        export_links()
+    elif i == 3:
+        move_verify(m)
+        require(active("xizi-acme.timer") and cdn_acme_conf(m["new"]).is_file(), "请先检查新证书续期任务")
+        confirm("已通过客户端验证，结束迁移并删除此次回退备份")
+        move_finish(m)
+        print("迁移完成，旧域名已停止续期。可按需清理旧 DNS。")
+    elif i == 4:
+        confirm("恢复原域名和续期配置，已有连接将中断")
+        with renewal_pause():
+            move_restore(m)
+
+
 def cdn_menu():
+    if S.get("domainMove"):
+        return move_menu()
     n = cdn_record()
     if not n:
         if menu("启用 Cloudflare + VLESS + XHTTP"):
@@ -982,7 +1233,7 @@ def cdn_menu():
     else:
         print(n["name"], n["host"], "TCP 443 → 127.0.0.1:" + str(n["port"]))
         i = menu("查看 v2rayN 链接", "检查回源和 Cloudflare 边缘 HTTPS", "移除备用入口",
-                 f"优选 IPv4 与批量链接（已保存 {len(n.get('edges', []))} 个）")
+                 f"优选 IPv4 与批量链接（已保存 {len(n.get('edges', []))} 个）", "更换备用域名")
         if i == 1:
             print(link("c", n, n["host"]))
         elif i == 2:
@@ -995,3 +1246,5 @@ def cdn_menu():
             cdn_discard()
         elif i == 4:
             page(edge_menu)
+        elif i == 5:
+            move_domain(domain(ask("新备用域名")), True)

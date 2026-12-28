@@ -51,6 +51,7 @@ class CDN(unittest.TestCase):
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.multiple(m, XR=root / "config.json", CDN_CONF=root / "cdn.conf",
+                                           BACK=root / "back", CONF=root / "main.conf", CERT=root / "main",
                                            CDN_CERT=root / "ssl", ACME=root / "acme" / "acme.sh"))
         stack.enter_context(patch.multiple(core, STATE=root / "state", BACK=root / "back"))
         stack.enter_context(patch("core.os.chown"))
@@ -78,12 +79,138 @@ class CDN(unittest.TestCase):
             if self.error == "issue":
                 return subprocess.CompletedProcess(args, 1)
         if args[:2] == (m.ACME, "--install-cert"):
-            args[args.index("--key-file") + 1].touch()
-            self.assertEqual(args[-1], "nginx -t && systemctl reload nginx")
+            key = args[args.index("--key-file") + 1]
+            key.write_text("new")
+            if self.error == "install":
+                raise subprocess.CalledProcessError(1, args)
+            args[args.index("--fullchain-file") + 1].write_text("new")
+            self.assertEqual(args[-1], "/usr/local/sbin/xizi-cert-load" if key.parent == m.CERT
+                             else "nginx -t && systemctl reload nginx")
+        if args[:2] == (m.ACME, "--remove"):
+            m.cdn_acme_conf(args[args.index("-d") + 1]).unlink()
         if args == self.error:
             self.error = None
             raise subprocess.CalledProcessError(1, args)
         return subprocess.CompletedProcess(args, 0, "", "nginx/1.26.3")
+
+    def setup_move(self):
+        m.cdn_prepare()
+        m.cdn_activate()
+        m.S["cdn"].update(edges=["192.0.2.1"], edgePrefix="CDN")
+        m.BACK.mkdir(exist_ok=True)
+        m.CONF.write_text(m.nginx(m.S["domain"], True, True))
+        m.CERT.mkdir()
+        for name in ("privkey.pem", "fullchain.pem"):
+            (m.CERT / name).write_text("old")
+        cfg = m.cdn_acme_conf(m.S["domain"])
+        cfg.parent.mkdir()
+        cfg.write_text("renew")
+        m.out.side_effect = lambda *args: "inactive" if args[0] == "systemctl" else ""
+        m.save()
+        self.cmd.reset_mock()
+
+    def test_both_moves(self):
+        self.setup_move()
+        old = json.loads(core.STATE.read_text())
+        # Both original domain names are unusable, including the one not being moved.
+        m.cdn_probe.side_effect = lambda n: n["host"].endswith(".example.net")
+        for cf, new in [(False, "fresh.example.net"), (True, "other.example.net")]:
+            with patch.object(m, "yes", return_value=False), patch.object(m, "ask", return_value=new):
+                if cf:
+                    with patch.object(m, "menu", return_value=5):
+                        m.cdn_menu()
+                else:
+                    m.web()
+            self.assertEqual(m.S["nodes"], old["nodes"])
+            self.assertEqual(m.S["domainMove"]["phase"], "trial")
+            self.assertEqual(json.loads(m.XR.read_text()), m.config(m.S["nodes"], m.S["domain"], 8443))
+            self.assertEqual(m.S, json.loads(core.STATE.read_text()))
+            with patch.object(m, "write") as w, patch.object(m, "menu", return_value=2):
+                m.xmenu()
+                links = [urllib.parse.urlsplit(s) for s in w.call_args.args[1].splitlines()]
+            self.assertEqual([u.hostname for u in links], ["fresh.example.net"]*2 + [m.S["cdn"]["host"], "192.0.2.1"])
+            for u in links[2:]:
+                query = dict(urllib.parse.parse_qsl(u.query))
+                self.assertEqual(query["sni"], m.S["cdn"]["host"])
+                self.assertEqual(query["host"], query["sni"])
+                self.assertEqual(query["path"], old["cdn"]["path"])
+                self.assertEqual(u.username, old["cdn"]["uuid"])
+            with patch.object(m, "menu", return_value=3):
+                m.website()
+            self.assertNotIn("domainMove", m.S)
+            self.assertTrue(m.cdn_acme_conf(new).is_file())
+        self.assertFalse(list(m.BACK.glob("domain-*")))
+        self.assertEqual(m.S["cdn"]["host"], "other.example.net")
+        self.assertEqual(m.S["domain"], "fresh.example.net")
+        self.assertEqual(m.S["cdn"]["confHash"], m.digest(m.CDN_CONF))
+
+    def test_move_recovery(self):
+        self.setup_move()
+        new = "fresh.example.net"
+        paths = [m.CONF, m.CDN_CONF, m.XR, m.CERT / "privkey.pem", m.CERT / "fullchain.pem",
+                 m.cdn_acme_conf(m.S["domain"]), m.cdn_acme_conf(m.S["cdn"]["host"])]
+        before = [p.read_bytes() for p in paths]
+        for cf in (False, True):
+            for error in ["issue", "install", ("systemctl", "restart", "xray"), "verify", None]:
+                self.error = error
+                m.cdn_probe.return_value = error != "verify"
+                with self.subTest(cf=cf, error=error), patch.object(m, "yes", return_value=False):
+                    if error:
+                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                            m.move_domain(new, cf)
+                    else:
+                        m.move_domain(new, cf)
+                        m.S.clear()
+                        m.S.update(json.loads(core.STATE.read_text()))
+                        with patch.object(m, "menu", return_value=4):
+                            m.move_menu()
+                    self.assertEqual([p.read_bytes() for p in paths], before)
+                    self.assertFalse(m.cdn_acme_conf(new).exists())
+                    self.assertNotIn("domainMove", m.S)
+                    self.assertEqual(m.S, json.loads(core.STATE.read_text()))
+                    self.assertEqual(self.cmd.call_args.args, ("systemctl", "start", "xizi-acme.timer"))
+
+    def test_move_guards(self):
+        self.setup_move()
+        for name in ("main.example.org", "edge.example.org", "127.0.0.1"):
+            with self.assertRaises(ValueError):
+                m.move_domain(name, True)
+        m.out.side_effect = lambda *args: "active" if args[0] == "systemctl" else ""
+        with self.assertRaisesRegex(ValueError, "续期检查"):
+            m.move_domain("fresh.example.net", False)
+        self.assertNotIn("domainMove", m.S)
+
+    def test_retry_interrupted_restore(self):
+        self.setup_move()
+        old = m.XR.read_bytes()
+        with patch.object(m, "yes", return_value=False):
+            m.move_domain("fresh.example.net", False)
+        with self.assertRaises(ValueError):
+            manager.uninstall()
+        with self.assertRaises(ValueError):
+            m.strategy_menu()
+        self.error = ("systemctl", "restart", "xray")
+        with patch.object(m, "menu", return_value=4), self.assertRaises(subprocess.CalledProcessError):
+            m.move_menu()
+        m.S.clear()
+        m.S.update(json.loads(core.STATE.read_text()))
+        self.assertEqual(m.S["domainMove"]["phase"], "rollback")
+        m.website()
+        self.assertEqual(m.XR.read_bytes(), old)
+        self.assertEqual(m.S["domain"], "main.example.org")
+        self.assertNotIn("domainMove", m.S)
+
+    def test_website_only_move(self):
+        self.setup_move()
+        m.cdn_change(None)
+        m.cdn_discard()
+        m.S.pop("nodes")
+        m.S["public"] = 443
+        m.move_domain("fresh.example.net", False)
+        with patch.object(m, "menu", return_value=1):
+            m.website()
+        self.assertEqual(m.S["domain"], "fresh.example.net")
+        self.assertNotIn("domainMove", m.S)
 
     def test_edge_management(self):
         m.cdn_prepare()

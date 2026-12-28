@@ -76,6 +76,12 @@ bash install.sh xizi2333/vps-script --from-local
 
 将域名的 A 记录指向 VPS 公网 IPv4。使用 Cloudflare 时选择「仅 DNS」，核对是否存在其他 A 或 AAAA 记录。无需 Cloudflare API Token。脚本使用 Nginx 和 acme.sh，默认申请 Let's Encrypt ECC P-384 证书，由 systemd 定时检查续期。[查看服务配置](docs/服务管理.md)
 
+### 已部署后更换域名
+
+已有节点无需重装。**6 → 1** 更换网站、Reality 和 HY2 共用的主域名。**7 → 6 → 5** 单独更换 CF + XHTTP 备用域名，可跨 DNS 区域。两个都换时，逐个完成。
+
+新域名先设「仅 DNS」并指向本机，旧域名失效也能开始。切换会短暂重启 Xray，请保留独立 SSH 连接。切换后进入 **6 或 7** 查看、导出链接，客户端测试通过后确认完成，也可回退。[迁移与恢复说明](docs/服务管理.md#更换域名)
+
 ### 可选的 Cloudflare + XHTTP 备用入口
 
 启用后，在 **7 → 6 → 4** 输入优选 IPv4，临时生成链接或保存地址。**7 → 2** 可同时导出域名节点和优选节点。Windows 可用独立的 [cf-optimizer](https://github.com/xizi2333/cf-optimizer) 分网卡测试和生成链接，无需登录 VPS。

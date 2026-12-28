@@ -283,6 +283,7 @@ def service_versions():
 
 
 def updatebin(kind):
+    require(not S.get("domainMove") or kind != "xray", "请先在菜单 6 完成域名迁移")
     names = [n for n in ([kind] if kind in ("xray", "mtg") else ["beszel", "beszel-agent"]) if n + "Hash" in S]
     require(names, "组件未安装")
     meta = release(UPSTREAM[kind], ask("latest 或指定标签", "latest"))
@@ -373,6 +374,7 @@ def dropunit(n):
 
 def remove(kind):
     if kind in ("xray", "website"):
+        require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
         require(not cdn_record(), "请先在菜单 7 → 6 移除备用入口或取消准备")
     confirm("移除托管组件 " + kind)
     purge_data = kind == "beszel" and S.get("mode") and yes("永久删除此安装的 Beszel 数据及管理员信息")
@@ -458,6 +460,7 @@ def remove(kind):
 
 
 def uninstall():
+    require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
     i = menu("仅移除管理程序", "卸载单个组件", "移除全部托管业务及管理程序")
     if i == 2:
         page(remove_menu)
@@ -537,6 +540,8 @@ def status():
         "%",
     )
     print(" ".join(n + (" ●" if active(n) else " ○") for n in ["nginx", "xray", "beszel", "beszel-agent", "mtg"]))
+    if S.get("domainMove"):
+        print("域名迁移待确认或恢复，请进入菜单 6")
     if S.get("domain"):
         stamp = (
             out("openssl", "x509", "-in", CERT / "fullchain.pem", "-enddate", "-noout").split("=", 1)[1]
@@ -599,6 +604,8 @@ def checks(export=False):
     if S.get("nodes"):
         rows.append("Xray 出站策略 " + STRATEGIES[S.get("strategy", "AsIs")])
         test("Xray 配置", ok("runuser", "-u", "xray", "--", BIN / "xray", "run", "-test", "-config", XR))
+    if S.get("domainMove"):
+        rows.append("域名迁移待确认或恢复（菜单 6）")
     if S.get("cdnPending"):
         rows.append("备用入口准备未完成（菜单 7 → 6）")
     if S.get("cdn"):
@@ -667,6 +674,7 @@ def service_action(n):
 
 
 def rollback_manager(base):
+    require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
     current, previous = base / "current", base / "previous"
     before, after = current.resolve(), previous.resolve()
     require(before != after, "无独立上版")
@@ -712,6 +720,7 @@ def manage():
 
 
 def wizard(args):
+    require(not S.get("domainMove"), "请先在菜单 6 完成域名迁移")
     jobs = [
         ("系统升级", upgrade),
         ("Swap", swap),
