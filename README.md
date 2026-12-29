@@ -128,6 +128,10 @@ bash install.sh xizi2333/vps-script --from-local
 
 ## 更新与卸载
 
+`xizi update` 和 **12 → 1** 由 VPS 访问 GitHub。先检查 main 提交号，相同则跳过下载。遇到 HTTP 503 等临时错误会显示文件名并最多重试 3 次。下载时固定同一提交，按 [GitHub 文件树](https://docs.github.com/en/rest/git/trees) 中的 Blob ID 校验文件内容，再检查脚本语法。校验用于核对内容一致性，不能验证发布者身份。下载或检查失败时保留当前版和回退版。
+
+首次从旧版本升级时仍由本机旧安装器执行，下一次更新才采用新提示。菜单更新后请退出并重新打开 `xizi`。
+
 菜单 **12 → 6** 并排查看服务的本机记录和上游稳定版，单项查询失败可稍后重试。Nginx 展示本机 APT 索引中的候选版本。检查不会自动安装。
 
 | 菜单 12 子项 | 更新范围 |
@@ -145,6 +149,7 @@ bash install.sh xizi2333/vps-script --from-local
 | `xizi status` | 查看资源、服务和证书概览 |
 | `xizi check` | 综合检查。检测到异常时返回退出码 1 |
 | `xizi update` | 更新通过 GitHub 安装的管理脚本。软件组件另从菜单 12 更新 |
+| `xizi update --force` | 重新下载 main 最新提交，修复同一提交时保留已有回退版本 |
 | `xizi uninstall` | 选择仅移除管理工具、卸载单个组件或移除全部托管业务 |
 | `xizi version` / `xizi help` | 查看版本或命令列表 |
 

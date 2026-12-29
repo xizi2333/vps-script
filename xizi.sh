@@ -67,7 +67,7 @@ finish_menu(){
 [[ ${BASH_SOURCE[0]} != "$0" ]] && return
 case ${1:-} in
 version) cat VERSION; exit;;
-help|-h|--help) echo 'xizi [status|check|version|help|update|uninstall]'; exit;;
+help|-h|--help) echo 'xizi [status|check|version|help|update [--force]|uninstall]'; exit;;
 esac
 [[ $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 12/13 使用 root 运行'; exit 1; }
 py(){ python3 -I -c 'import sys;sys.path.insert(0,".");import manager;manager.main()' "$@"; }
@@ -76,7 +76,10 @@ if [[ ${1:-} != status && ${1:-} != check ]]; then
   flock -n 9 || { echo '已有管理操作'; exit 1; }
 fi
 case ${1:-} in
-update) bash install.sh "$(cat repo)" update; exit;;
+update)
+  [[ $# == 1 || ( $# == 2 && ${2:-} == --force ) ]] || { echo '用法：xizi update [--force]'; exit 2; }
+  bash install.sh "$(cat repo)" update "${2:-}"
+  exit;;
 status|check|uninstall) py "$1"; exit;;
 '') ;;
 *) exit 2;;
